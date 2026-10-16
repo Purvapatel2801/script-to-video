@@ -492,8 +492,8 @@ const VIEWS = {
     const failing = done.filter((s) => s.clip.qc && !s.clip.qc.pass);
     return [
       ...header('13 · Clip QC — frame by frame', claudeQc()
-        ? 'Each clip is uploaded to the Higgsfield sandbox. Every frame is scanned for black, frozen and cut frames, and 48 timestamped frames are reviewed by Claude for character drift, morphing, extra limbs, lip movement, text and missing SHOT beats.'
-        : 'Technical only (free): the Higgsfield sandbox checks every frame for duration, resolution, black and frozen frames, and makes frame sheets (48 timestamped frames). Open “Frame sheets” on each card to spot character drift, extra limbs or text yourself.'),
+        ? 'Each clip is uploaded to the Higgsfield sandbox. Every frame is scanned for black, frozen and cut frames, and 48 timestamped frames are reviewed by Claude for character drift, morphing, extra limbs, lip movement, text and missing SHOT beats. Overlay captions are added later, so their spelling is checked in Step 15.'
+        : 'Technical only (free): the Higgsfield sandbox checks every frame for duration, resolution, black and frozen frames, and makes frame sheets (48 timestamped frames). Open “Frame sheets” on each card to spot character drift, extra limbs or text yourself. Overlay captions are added later, so their spelling is checked in Step 15.'),
       claudeQc() && !S.hasApiKey && h('div.box.warn', 'QC mode is Claude: add your Anthropic API key in Settings, or switch QC mode to Technical only.'),
       h('div.toolbar',
         h('button.primary', { disabled: !done.length || (claudeQc() && !S.hasApiKey), onclick: () => call('clips:qc', done.filter((s) => !s.clip.qc).map((s) => s.id), false) }, 'QC unchecked clips'),
@@ -564,7 +564,17 @@ const VIEWS = {
     if (needScenes()) return needScenes();
     const f = p.final;
     const unapproved = p.scenes.filter((s) => !s.clipApproved);
-    const ov = p.overlays.map((o) => ({ ...o }));
+    const ov = p.overlays.map(({ check, ...o }) => ({ ...o }));
+    // Spelling: Electron's spell checker on each caption's words (cast names and accepted words are skipped).
+    const problems = p.overlays.map((o) => o.check ? { misspelled: window.spell ? window.spell.misspelled(o.check.words) : [], typos: o.check.typos } : null);
+    const flagged = problems.filter((x) => x && (x.misspelled.length || x.typos.length)).length;
+    const spellRow = (i) => {
+      const x = problems[i];
+      if (!x || (!x.misspelled.length && !x.typos.length)) return null;
+      return h('tr', h('td'), h('td', { colspan: 6 }, h('div.small.warn',
+        x.misspelled.length ? ['Check spelling: ', ...x.misspelled.map((w) => [h('b', `“${w}”`), ' ', h('button.link', { onclick: () => call('spell:ok', w) }, 'it’s correct'), '  '])] : null,
+        x.typos.length ? ` ${x.typos.join(' · ')}` : null)));
+    };
     const save = () => call('overlays:set', ov);
     const field = (o, k, attrs = {}) => h('input', { value: o[k] ?? '', ...attrs, onchange: (e) => { o[k] = attrs.type === 'number' ? Number(e.target.value) : e.target.value; save(); } });
     const posSel = (o) => h('select', { onchange: (e) => { o.position = e.target.value; save(); } },
@@ -574,16 +584,18 @@ const VIEWS = {
       ...header('15 · Club song + clips + overlays → final MP4', `Rendered in the Higgsfield sandbox: clips are cut to the verified scene timings, scaled to ${S.settings.finalWidth}×${S.settings.finalHeight}, overlays are burned in, the song is mastered to ${S.settings.lufs} LUFS / ${S.settings.truePeak} dBTP, then the final file is QC'd (duration, resolution, loudness, true peak, black frames, plus an AI review of the whole episode).`),
       h('h3', 'Overlays'),
       h('div.box', h('table', h('tr', h('th', 'Type'), h('th', 'Text / file'), h('th', 'Start (s)'), h('th', 'End (s)'), h('th', 'Position'), h('th', 'Size'), h('th', '')),
-        ov.map((o, i) => h('tr', h('td', o.type),
-          h('td', o.type === 'image' ? h('span.small', o.file.split(/[\\/]/).pop()) : field(o, 'text', { class: 'wfull' })),
+        ov.map((o, i) => [h('tr', h('td', o.type),
+          h('td', o.type === 'image' ? h('span.small', o.file.split(/[\\/]/).pop()) : field(o, 'text', { class: 'wfull', spellcheck: 'true' })),
           h('td', field(o, 'start', { type: 'number', step: 0.1, class: 'w80' })), h('td', field(o, 'end', { type: 'number', step: 0.1, class: 'w80' })),
           h('td', posSel(o)), h('td', field(o, 'size', { type: 'number', step: 0.01, class: 'w70', placeholder: o.type === 'image' ? '0.12' : '0.075' })),
-          h('td', h('button.link', { onclick: () => { ov.splice(i, 1); save(); } }, 'Remove'))))),
+          h('td', h('button.link', { onclick: () => { ov.splice(i, 1); save(); } }, 'Remove'))), spellRow(i)])),
         h('div.row', { class: 'mt' },
           h('button', { onclick: () => { ov.push({ type: 'text', text: 'New caption', start: 0, end: 3, position: 'bottom' }); save(); } }, '+ Text overlay'),
           h('button', { onclick: () => call('overlay:image') }, '+ Logo / image overlay'))),
+      flagged ? h('div.box.warn', `⚠ ${flagged} overlay caption(s) may have spelling mistakes — fix them above, or click “it’s correct” for names and song words. Overlays are burned into the video exactly as typed.`)
+        : p.overlays.some((o) => o.type !== 'image') ? h('div.small.ok', '✓ Overlay spelling checked') : null,
       h('div.toolbar',
-        h('button.primary', { disabled: busy('final') || !p.song?.url, onclick: () => call('final:assemble', false) }, f?.status === 'done' ? 'Re-render final video' : 'Render final video'),
+        h('button.primary', { disabled: busy('final') || !p.song?.url, onclick: () => (!flagged || confirm(`${flagged} overlay caption(s) may have spelling mistakes. Render anyway?`)) && call('final:assemble', false) }, f?.status === 'done' ? 'Re-render final video' : 'Render final video'),
         unapproved.length ? h('span.warn', `Not approved: scenes ${unapproved.map((s) => s.number).join(', ')}`) : null,
         unapproved.length ? h('button.bad', { onclick: () => confirm('Render with unapproved clips? Scenes without a clip are skipped.') && call('final:assemble', true) }, 'Render anyway') : null,
         f?.status === 'running' && h('span.status.running', '⏱ ', timer(f.at), ` · Working: ${f.step}…`),

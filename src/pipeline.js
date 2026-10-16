@@ -14,6 +14,7 @@ import { Generator, findId, findUrls, findHiggsJobId } from './providers.js';
 import { Sandbox } from './sandbox.js';
 import { QualityChecker } from './qc.js';
 import { technicalImageCheck } from './imageInfo.js';
+import { words as textWords, typoChecks } from './overlayText.js';
 
 export const STEPS = [
   { key: 'folder', title: 'Create video folder' },
@@ -212,7 +213,12 @@ export class Pipeline {
         startStale: !!(this.startModeFor(s) === 'lastFrame' && s.clip?.status === 'done' && s.startFrame && src?.clip?.file && s.startFrame.fromClip !== src.clip.file) };
     });
     const characters = this.p.characters.map((c) => ({ ...c, sheetPromptPreview: this.sheetPromptFor(c), sheetPromptFrom: c.sheetPromptOverride ? 'edited' : c.md?.locked || c.md?.sheetSpec || c.md?.sheetPrompt ? 'md' : 'name' }));
-    return { ...this.p, scenes, characters, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
+    // Per text overlay: words to look up in the spell checker (minus cast names, title, accepted words) + typo checks.
+    const known = new Set([...this.p.characters.flatMap((c) => [c.name, ...(c.aliases || [])]), this.p.script?.title || '', this.p.name || '', ...(this.p.spellOk || [])]
+      .flatMap((k) => textWords(k)).map((w) => w.toLowerCase()));
+    const overlays = (this.p.overlays || []).map((o) => (o.type === 'image' ? o : { ...o, check: {
+      words: [...new Set(textWords(o.text).filter((w) => w.length > 1 && !known.has(w.toLowerCase())))], typos: typoChecks(o.text) } }));
+    return { ...this.p, scenes, characters, overlays, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
   }
 
   sub(...parts) { return path.join(this.p.dir, ...parts); }
@@ -1137,6 +1143,12 @@ export class Pipeline {
     this.save();
   }
 
+  // Words the person marked as correct in overlay captions (names, made-up song words).
+  addSpellOk(word) {
+    this.p.spellOk = [...new Set([...(this.p.spellOk || []), String(word)])];
+    this.save();
+  }
+
   addOverlayImage(file) {
     const target = this.sub('overlays', path.basename(file));
     if (path.resolve(file) !== path.resolve(target)) fs.copyFileSync(file, target);
@@ -1201,7 +1213,7 @@ export class Pipeline {
           const overlayText = p.overlays.map((o) => `${o.type === 'image' ? '[logo/image]' : `"${o.text}"`} ${formatTime(+o.start)}–${formatTime(+o.end)} at ${o.position}`).join('\n') || 'none';
           visual = await this.qc().checkClip({
             scene: { number: 'Final', name: p.name },
-            prompt: `Full assembled episode "${p.script.title}". Scenes in order:\n${p.scenes.map((s) => `${s.timecode} Scene ${s.number}: ${s.name}`).join('\n')}\n\nExpected overlays (these ARE allowed text):\n${overlayText}\n\nCheck overlays are legible, correctly timed and not covering faces, scene order is right, no black or broken frames.`,
+            prompt: `Full assembled episode "${p.script.title}". Scenes in order:\n${p.scenes.map((s) => `${s.timecode} Scene ${s.number}: ${s.name}`).join('\n')}\n\nExpected overlays (these ARE allowed text):\n${overlayText}\n\nCheck overlays are legible, correctly timed and not covering faces, scene order is right, no black or broken frames. Read every overlay letter by letter: its spelling, capitalisation and punctuation must match the expected text exactly — report any typo, missing or swapped letter, or misspelled word as a major issue.`,
             sheets, tech: { checks: result.checks }, characters: [],
           });
         }

@@ -212,6 +212,7 @@ function registerIpc() {
 
   // 15. overlays + final
   handle('overlays:set', (list) => P.setOverlays(list));
+  handle('spell:ok', (word) => { try { win?.webContents.session.addWordToSpellCheckerDictionary(word); } catch {} return P.addSpellOk(word); });
   handle('overlay:image', async () => {
     const f = await pick({ title: 'Choose a logo / image overlay', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }], properties: ['openFile'] });
     return f && P.addOverlayImage(f);
@@ -268,6 +269,7 @@ function createWindow() {
     backgroundColor: '#14161a',
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true },
   });
+  try { win.webContents.session.setSpellCheckerLanguages(['en-US']); } catch { /* the OS spell checker picks the language */ }
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 }

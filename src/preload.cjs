@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 const invoke = async (channel, ...args) => {
   const r = await ipcRenderer.invoke(channel, ...args);
@@ -12,8 +12,13 @@ const CHANNELS = [
   'char:approve', 'char:element', 'char:hfelement', 'char:hfsave', 'chars:folder', 'image:generate', 'images:generate', 'image:qc', 'images:qc', 'image:approve', 'images:approve',
   'image:attempt', 'clip:generate', 'clips:generate', 'clip:qc', 'clips:qc', 'clip:approve', 'clip:attempt', 'overlays:set',
   'overlay:image', 'final:assemble', 'final:download', 'settings:save', 'apikey:save', 'servers:save', 'mcp:connect', 'mcp:signout',
-  'mcp:credits', 'open:path', 'open:show',
+  'mcp:credits', 'open:path', 'open:show', 'spell:ok',
 ];
+
+// Electron's built-in spell checker (the system dictionary on Windows) for overlay captions.
+contextBridge.exposeInMainWorld('spell', {
+  misspelled: (words) => words.filter((w) => { try { return webFrame.isWordMisspelled(w); } catch { return false; } }),
+});
 
 contextBridge.exposeInMainWorld('studio', {
   call: (channel, ...args) => {
