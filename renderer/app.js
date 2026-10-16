@@ -271,32 +271,52 @@ const VIEWS = {
     const p = P();
     if (needScenes()) return needScenes();
     const add = h('input', { placeholder: 'Character name' });
+    const lib = p.hfElements || [];
+    const kling = !!S.settings.bindKlingElements;
+    const matchPill = (c) => {
+      if (!c.hfElement) return c.sheet?.files?.length ? h('span.pill', c.sheet.source === 'generated' ? 'generated sheet' : 'folder sheet') : h('span.pill.warn', 'no element');
+      const label = { script: 'named in script', exact: 'exact name', picked: 'picked', saved: 'saved', suggested: 'suggested — confirm' }[c.hfMatch] || c.hfMatch;
+      return h(`span.pill.${c.hfMatch === 'suggested' ? 'warn' : 'ok'}`, `Higgsfield: ${c.hfElement.name} · ${label}`);
+    };
+    const picker = (c) => {
+      const cand = new Set((c.hfCandidates || []).map((x) => x.id));
+      const opt = (e) => h('option', { value: e.id, selected: c.hfElement?.id === e.id }, `${e.name}${e.category ? ` (${e.category})` : ''}`);
+      return h('select.wfull', { disabled: busy(`char:${c.id}`), onchange: (e) => call('char:hfelement', c.id, e.target.value || null) },
+        h('option', { value: '' }, lib.length ? '— no Higgsfield element —' : 'Scan to load your Higgsfield Elements'),
+        cand.size ? h('optgroup', { label: 'Best matches' }, lib.filter((e) => cand.has(e.id)).map(opt)) : null,
+        lib.length ? h('optgroup', { label: 'All elements (newest first)' }, lib.filter((e) => !cand.has(e.id)).map(opt)) : null);
+    };
     return [
-      ...header('7 · Character sheets & Kling elements', 'Scan the characters folder and your Kling element library, or generate a reference sheet on Higgsfield (model and size from Settings → Images). Approved sheets are used as image references for scene images, and saved as Kling elements for the video clips.'),
+      ...header('7 · Character sheets & Higgsfield elements', 'Scan matches every character to your Higgsfield Elements library — by the element name in the script (“— element: FireTruck-Sheet”), then by name. Loose matches (e.g. an outfit variant like Milo-Diwali-Sheet) are only suggested until you approve. No element? Generate a sheet and save it to Higgsfield Elements.'),
       h('div.toolbar',
-        h('button.primary', { disabled: busy('characters:scan'), onclick: () => call('chars:scan') }, busy('characters:scan') ? 'Scanning…' : 'Scan folder + Kling elements'),
+        h('button.primary', { disabled: busy('characters:scan'), onclick: () => call('chars:scan') }, busy('characters:scan') ? 'Scanning…' : 'Scan Higgsfield Elements + folder'),
         h('button', { onclick: () => call('chars:folder') }, 'Open characters folder'),
-        add, h('button', { onclick: () => add.value.trim() && call('char:add', add.value.trim()) }, 'Add character')),
-      h('p.small.muted', 'Tip: put existing sheets in the characters folder named after the character (e.g. Milo_front.png, Milo_face.png) and click Scan.'),
+        add, h('button', { onclick: () => add.value.trim() && call('char:add', add.value.trim()) }, 'Add character'),
+        lib.length ? h('span.small.muted', `${lib.length} elements in your library`) : null),
       h('div.grid', p.characters.map((c) => {
         const running = busy(`char:${c.id}`);
-        return h(`div.card${c.approved ? '.approved' : ''}`,
-          h('header', h('h3', c.name), h('span.right', c.elementId ? h('span.pill.ok', `element ${c.elementId}`) : h('span.pill', 'no element'))),
-          h('div.row', h('select', { onchange: (e) => call('char:update', c.id, { kind: e.target.value }) },
-            ['Characters', 'Animals', 'Items', 'Costumes', 'Scenes', 'Others'].map((k) => h('option', { selected: c.kind === k }, k)))),
-          h('textarea', { placeholder: 'Description used for the sheet prompt (from the script\'s CHARACTER REFERENCE SHEET block)', value: c.description, class: 'short', onchange: (e) => call('char:update', c.id, { description: e.target.value }) }),
-          c.sheet?.files?.length ? h('div.thumbs', c.sheet.files.map((f) => h('img', { src: fileUrl(f), onclick: () => lightbox(f) }))) : h('div.media', running ? 'Generating sheet…' : 'No sheet yet'),
+        const own = c.sheet?.source === 'generated' || c.sheet?.source === 'folder';
+        return h(`div.card${c.approved ? '.approved' : c.hfMatch === 'suggested' ? '.failed' : ''}`,
+          h('header', h('h3', c.name), h('span.right', matchPill(c))),
+          c.elementName && h('div.small.muted', `Script element: ${c.elementName}`),
+          h('label.small.muted', 'Higgsfield element'), picker(c),
+          c.sheet?.files?.length ? h('div.thumbs', c.sheet.files.map((f) => h('img', { src: fileUrl(f), onclick: () => lightbox(f) }))) : h('div.media', running ? 'Working…' : 'No element or sheet yet'),
           c.sheet?.status === 'error' && h('div.status.error', c.sheet.error),
+          h('details', h('summary', 'Description / kind'),
+            h('div.row', h('select', { onchange: (e) => call('char:update', c.id, { kind: e.target.value }) },
+              ['Characters', 'Animals', 'Items', 'Costumes', 'Scenes', 'Others'].map((k) => h('option', { selected: c.kind === k }, k)))),
+            h('textarea.short', { placeholder: 'Description used for a generated sheet (from the script\'s CHARACTER REFERENCE SHEET block)', value: c.description, onchange: (e) => call('char:update', c.id, { description: e.target.value }) })),
           h('div.row',
-            h('button', { disabled: running, onclick: () => (c.sheet?.files?.length && !confirm('Generate a new sheet? This uses Kling credits and replaces the current design.')) || call('char:sheet', c.id) }, running ? 'Working…' : c.sheet ? 'Regenerate sheet' : 'Generate sheet'),
-            h(c.approved ? 'button.good' : 'button', { disabled: !c.sheet?.files?.length, onclick: () => call('char:approve', c.id, !c.approved) }, c.approved ? 'Approved ✓' : 'Approve sheet'),
-            h('button.primary', { disabled: !c.approved || running, onclick: () => call('char:element', c.id) }, c.elementId ? 'Re-create element' : 'Save as Kling element')),
-          h('div.row.small', 'Element ID', h('input', { value: c.elementId || '', placeholder: 'paste an existing id', class: 'w150', onchange: (e) => call('char:update', c.id, { elementId: e.target.value.trim() || null }) })));
+            h(c.approved ? 'button.good' : 'button.primary', { disabled: !c.sheet?.files?.length, onclick: () => call('char:approve', c.id, !c.approved) }, c.approved ? 'Approved ✓' : c.hfMatch === 'suggested' ? 'Use this element' : 'Approve'),
+            h('button', { disabled: running, onclick: () => (c.sheet?.files?.length && !confirm('Generate a new sheet on Higgsfield? This uses credits and replaces the current design.')) || call('char:sheet', c.id) }, c.sheet?.source === 'generated' ? 'Regenerate sheet' : 'Generate sheet'),
+            own && c.approved && !c.hfElement ? h('button', { disabled: running, onclick: () => call('char:hfsave', c.id) }, 'Save to Higgsfield Elements') : null,
+            kling ? h('button', { disabled: !c.approved || running, onclick: () => call('char:element', c.id) }, c.elementId ? 'Re-create Kling element' : 'Kling element (clips)') : null));
       })),
-      h('h3', 'Element bindings per scene'),
-      h('div.box', h('table', h('tr', h('th', 'Scene'), h('th', 'Characters'), h('th', 'Bound element IDs')),
+      h('h3', 'Characters per scene'),
+      h('div.box', h('table', h('tr', h('th', 'Scene'), h('th', 'Characters'), h('th', 'Higgsfield elements used'), kling ? h('th', 'Kling elements') : null),
         p.scenes.map((s) => h('tr', h('td', `${s.number} — ${s.name}`), h('td', (s.characters || []).map(charName).join(', ') || '—'),
-          h('td', (s.elements || []).map((e) => `${e.name}: ${e.id}`).join(', ') || h('span.muted', '—')))))),
+          h('td', (s.characters || []).map((cid) => p.characters.find((c) => c.id === cid)).filter((c) => c?.hfElement).map((c) => c.hfElement.name).join(', ') || h('span.muted', '—')),
+          kling ? h('td', (s.elements || []).map((e) => `${e.name}: ${e.id}`).join(', ') || h('span.muted', '—')) : null)))),
     ];
   },
 
@@ -532,7 +552,7 @@ $('#btn-settings').addEventListener('click', async () => {
   const s = S.settings;
   const f = form.elements;
   for (const k of ['imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
-  for (const k of ['autoQc', 'multiShot', 'clipAudio']) f[k].checked = !!s[k];
+  for (const k of ['autoQc', 'multiShot', 'clipAudio', 'bindKlingElements']) f[k].checked = !!s[k];
   f.finalRes.value = `${s.finalWidth}x${s.finalHeight}`;
   f.apiKey.value = '';
   f.apiKey.placeholder = S.hasApiKey ? '•••••••• saved (type to replace)' : 'sk-ant-…';
@@ -565,7 +585,7 @@ $('#settings').addEventListener('close', async () => {
     imageModel: f.imageModel.value, imageVariant: f.imageVariant.value, imageAspect: f.imageAspect.value,
     imageResolution: f.imageResolution.value, imageQuality: f.imageQuality.value,
     clipModel: f.clipModel.value,
-    clipResolution: f.clipResolution.value, clipAspect: f.clipAspect.value, multiShot: f.multiShot.checked, clipAudio: f.clipAudio.checked,
+    clipResolution: f.clipResolution.value, clipAspect: f.clipAspect.value, multiShot: f.multiShot.checked, clipAudio: f.clipAudio.checked, bindKlingElements: f.bindKlingElements.checked,
     batchConcurrency: Number(f.batchConcurrency.value) || 2, whisperModel: f.whisperModel.value,
     finalWidth: fw, finalHeight: fh, lufs: Number(f.lufs.value), truePeak: Number(f.truePeak.value),
   });

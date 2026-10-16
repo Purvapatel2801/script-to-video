@@ -293,6 +293,12 @@ export function parseCast(rawMarkdown) {
     const hit = fences.find((f) => new RegExp(`^(?:Locked description:\\s*)?(?:the\\s+)?(?:${escape(c.name)}|${escape(alias)})\\b`, 'i').test(f));
     if (hit && (!c.description || c.description.length < hit.length)) c.description = hit.replace(/^Locked description:\s*/i, '').slice(0, 3000);
   }
+  // Element names given in the script: "### Fire Truck — element: FireTruck-Sheet".
+  for (const m of text.matchAll(/^#{2,6}\s+(.+?)\s+[—–-]\s+elements?\s*:\s*`?([\w.-]+)`?\s*$/gim)) {
+    const key = cleanName(m[1]).toLowerCase();
+    const c = list.find((x) => x.name.toLowerCase() === key || shortName(x.name).toLowerCase() === shortName(cleanName(m[1])).toLowerCase());
+    if (c) c.elementName = m[2];
+  }
   // Short aliases ("Coco" for "Coco the kitten", "Helicopter" for "Rescue Helicopter") when unambiguous.
   for (const c of list) {
     const aliases = new Set([c.name]);

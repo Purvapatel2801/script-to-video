@@ -180,6 +180,8 @@ function registerIpc() {
   handle('char:sheet', (id) => background(P.createSheet(id)));
   handle('char:approve', (id, v) => P.approveCharacter(id, v));
   handle('char:element', (id) => background(P.createElement(id)));
+  handle('char:hfelement', (id, elementId) => background(P.pickHiggsElement(id, elementId)));
+  handle('char:hfsave', (id) => background(P.saveHiggsElement(id)));
   handle('chars:folder', () => shell.openPath(P.sub('characters')));
 
   // 8–10. images

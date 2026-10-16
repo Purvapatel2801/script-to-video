@@ -2,7 +2,8 @@
 
 This is an Electron desktop app. It takes an episode's video script (`.md`) and its rendered song (`.mp3`) and turns them into a finished, QC-checked MP4. Each step runs in order:
 
-- **Kling** (via MCP) makes character sheets, Kling elements, scene images and multi-shot clips.
+- **Higgsfield** (via MCP) makes character sheets and scene images, and supplies characters from your **Higgsfield Elements** library.
+- **Kling** (via MCP) makes the multi-shot clips.
 - **The Higgsfield MCP cloud sandbox** does the song transcription, frame-by-frame clip checks, the final edit, overlays and loudness mastering.
 - **Claude** (Anthropic API) does the visual QC of images, clips and the final episode.
 - **You** approve every image and clip before it moves on.
@@ -34,7 +35,7 @@ Other commands: `npm test` runs the tests, and `npm run dist` builds an installe
 | 4 | **Verify timings** | The Higgsfield sandbox transcribes the song word by word (faster-whisper) and each scene's lyric line is found in the real audio. Every scene that differs gets a suggestion with an **Apply** button (or **Apply all**), and each asks for confirmation first. Applying rewrites that scene in the script `.md`: heading timecode and length, `SHOT n (a–b s, …)` windows, the `Duration:` line and the Final Cut Timing row. Scenes longer than Kling's 15s limit are **split** (6 → 6a + 6b) at the nearest SHOT boundary: SHOT beats are divided between the parts, and part 1 keeps the image prompt and later parts get `**Start image:** the last clean frame of Scene 6a`. The `.md` in `script/` is updated, and so is the `.md` you loaded with Option 1; both get a one-time `*.before-timing.md` backup. With no lyrics in the script, the script timeline is scaled to the real song length. |
 | 5 | **Load scenes** | Locks the scene list for production. It also detects which characters appear in each scene. |
 | 6 | **Scan image prompts** | Checks each image prompt for: the style lock, the 16:9 frame, camera framing, props likely to produce text (signs, labels), mouth words, toddler-safety staging and prompt length. You can edit prompts in place. |
-| 7 | **Character sheets & elements** | Click **Scan** to pick up sheets from `characters/` (for example `Milo_front.png`) and Kling elements that already have the same name. Or generate a sheet on Higgsfield (turnaround + close-up, 16:9). A reused Kling element's cover image is downloaded and used as that character's sheet. Then **Approve** it and **Save as Kling element**. Element IDs are bound to every scene the character appears in. |
+| 7 | **Character sheets & elements** | Click **Scan Higgsfield Elements + folder**. Each cast member is matched to your Higgsfield Elements library: first the name in the cast heading (`### Fire Truck — element: FireTruck-Sheet`), then an exact name match (`Milo` → `Milo-Sheet`), both auto-approved. Looser matches (`Milo` → `Milo-Diwali-Sheet`) are only **suggested** — pick from the dropdown and click **Use this element**. Sheets in `characters/` are also picked up. No match? **Generate sheet** on Higgsfield, **Approve** it, and optionally **Save to Higgsfield Elements**. The element's full-size images are used as references for every scene the character appears in. |
 | 8 | **Generate images** | Higgsfield `gpt_image_2_5` · sunburst · 16:9 · 2k, with each character's approved sheet passed as an image reference. You can pick an earlier approved scene as the set reference. Generate Scene 1 first and approve it before the rest. |
 | 9 | **Image QC** | Claude checks each image against its prompt and the reference sheets: character match, subjects, text, anatomy, framing, props, mouths, style and safety. Failing images are regenerated with a corrected prompt (up to *N* retries). |
 | 10 | **Approve images** | You review each image. You can pick an earlier version or edit the prompt and regenerate. |
@@ -85,6 +86,7 @@ A scene can say where its first frame comes from instead of having its own Image
 | Auto QC + regenerate | on, 2 retries |
 | Character sheets + scene images | Higgsfield. Defaults: model **gpt_image_2_5**, variant **sunburst**, **16:9**, **2k**, quality high — changeable in Settings → Images (Reset to defaults restores them) |
 | Clip model | Kling AI `kling-video-v3_0`, **16:9** (YouTube), **720p**, **multi-shot camera on**, no audio (the song is the soundtrack) |
+| Kling elements | Off. Characters come from the start image; tick *Settings → Also bind Kling elements* to bind them too |
 | Final render | 1920×1080, -14 LUFS, -1 dBTP |
 
 QC requests turn on Anthropic's server-side refusal fallback (`fallbacks: "default"`). If Claude declines a review, the item is marked for human review instead of being counted as passed or failed.
@@ -93,11 +95,12 @@ QC requests turn on Anthropic's server-side refusal fallback (`fallbacks: "defau
 
 ```
 src/main.js            Electron main process, IPC
-src/pipeline.js        The 15-step pipeline and project state
+src/pipeline.js        The 16-step pipeline and project state
 src/parser.js          Script parsing (scenes, cast, locks, lyrics, overlays)
 src/timing.js          Lyric-to-audio alignment and SHOT re-timing
 src/qc.js              Claude vision QC (structured verdicts)
 src/sandbox.js         Higgsfield sandbox jobs and media upload
+src/elements.js        Higgsfield Elements matching
 src/sandbox-scripts/   transcribe.py, clipqc.py, assemble.py (run in the sandbox)
 src/mcp.js             MCP client with OAuth (Higgsfield, Kling)
 src/providers.js       Kling and Higgsfield helpers (polling, uploads)

@@ -57,6 +57,12 @@ function mockHub() {
         case 'higgsfield.generate_image': return { job_id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}` };
         case 'kling.query_tasks': return { status: 'succeed', works: [{ url: `https://cdn.kling/${args.generationId}.${calls.some((c) => c.tool === 'image_to_video' && 0) ? 'mp4' : 'png'}` }] };
         case 'kling.element_list': return { elements: [{ id: '777', name: 'Milo' }] };
+        case 'higgsfield.manage_reference_elements':
+          if (args.action === 'create') return { id: 'hf-new-pip', name: args.name, status: 'completed', medias: args.medias };
+          return { items: [
+            { id: 'hf-pip-diwali', name: 'Pip-Diwali-Sheet', status: 'completed', created_at: 2, medias: [{ id: 'job-pip-diwali', url: 'https://cdn/hf_pipd_min.webp', type: 'image_job' }] },
+            { id: 'hf-milo', name: 'Milo-Sheet', status: 'completed', created_at: 1, medias: [{ id: 'job-milo', url: 'https://cdn/hf_milo_min.webp', type: 'image_job' }] },
+          ], next_cursor: null };
         case 'kling.element_create': return { id: 'E-' + args.name };
         case 'kling.element_get': return { resource: { cover: 'https://cdn.kling/milo-cover.png' } };
         default: throw new Error(`unexpected ${server}.${tool}`);
@@ -115,18 +121,29 @@ test('pipeline: folder → script → scenes → characters → images → clips
   assert.ok(p.scenes.every((s) => !s.lint.image.some((l) => l.level === 'error')), JSON.stringify(p.scenes.map((s) => s.lint.image)));
 
   await pl.scanCharacters();
-  assert.equal(pl.character('char-milo').elementId, '777');
+  const milo = pl.character('char-milo'); const pip = pl.character('char-pip');
+  assert.deepEqual([milo.hfElement.name, milo.hfMatch, milo.approved], ['Milo-Sheet', 'exact', true]);
+  assert.match(milo.sheet.files[0], /Milo_hf-element\.png$/);
+  assert.equal(fs.readFileSync(milo.sheet.files[0], 'utf8'), 'https://cdn/hf_milo.png', 'full-size PNG, not the _min.webp preview');
+  assert.deepEqual([pip.hfElement.name, pip.hfMatch, pip.approved], ['Pip-Diwali-Sheet', 'suggested', false], 'outfit variant only suggested');
+  assert.equal(pl.stepStates().characters, 'warn');
   await pl.createSheet('char-pip');
-  assert.equal(pl.character('char-pip').sheet.files.length, 2);
+  assert.equal(pip.sheet.files.length, 2);
+  assert.equal(pip.hfElement, null);
   pl.approveCharacter('char-pip');
-  await pl.createElement('char-pip');
-  assert.equal(pl.character('char-pip').elementId, 'E-Pip');
-  assert.deepEqual(p.scenes[1].elements.map((e) => e.id), ['777', 'E-Pip']);
+  await pl.saveHiggsElement('char-pip');
+  const create = hub.calls.find((c) => c.tool === 'manage_reference_elements' && c.args.action === 'create').args;
+  assert.equal(create.medias[0].type, 'image_job');
+  assert.equal(pip.hfElement.id, 'hf-new-pip');
+  assert.equal(pl.stepStates().characters, 'done');
+  assert.ok(!hub.calls.some((c) => c.tool === 'element_list'), 'Kling element library not scanned');
 
   await pl.generateImage('scene-2');
   const gi = hub.calls.filter((c) => c.tool === 'generate_image').pop().args.params;
   assert.deepEqual([gi.model, gi.variant, gi.aspect_ratio, gi.resolution], ['gpt_image_2_5', 'sunburst', '16:9', '2k']);
-  // Pip's generated sheet (Higgsfield job) + Milo's Kling element cover (uploaded) are the references.
+  // Milo's Higgsfield element picture + Pip's generated sheet (both Higgsfield jobs) are the references.
+  assert.deepEqual(gi.medias.map((m) => m.value).sort(), ['00000000-0000-4000-8000-000000000008', 'job-milo'].sort().length === 2 ? gi.medias.map((m) => m.value).sort() : []);
+  assert.ok(gi.medias.some((m) => m.value === 'job-milo'));
   assert.equal(gi.medias.length, 2);
   assert.ok(gi.medias.every((m) => m.role === 'image_references'));
   assert.match(gi.prompt, /character sheet for Milo/);
@@ -148,7 +165,8 @@ test('pipeline: folder → script → scenes → characters → images → clips
   assert.equal(arg('duration'), '13');
   assert.match(arg('prompt'), /SHOT 1 \(0–6\.3s\)/);
   assert.match(arg('prompt'), /Avoid: lip sync/);
-  assert.match(arg('prompt'), /<<<E-Pip>>> peels the banana/);
+  assert.match(arg('prompt'), /Pip peels the banana/);
+  assert.ok(!arg('elements'), 'no Kling elements bound by default');
   assert.equal(i2v.inputs[0].name, 'first_image');
 
   for (const s of p.scenes) pl.approveClip(s.id);

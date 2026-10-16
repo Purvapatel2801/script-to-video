@@ -9,6 +9,7 @@ import {
 } from './parser.js';
 import { proposeTimings } from './timing.js';
 import { retimeScene, splitScene, describeSuggestion, MAX_CLIP } from './scriptEdit.js';
+import { matchElement, normalizeElement, ELEMENT_PLACEHOLDER_MODELS } from './elements.js';
 import { Generator, findId, findUrls, findHiggsJobId } from './providers.js';
 import { Sandbox } from './sandbox.js';
 import { QualityChecker } from './qc.js';
@@ -53,6 +54,7 @@ export const PIPELINE_DEFAULTS = {
   clipModel: 'kling-video-v3_0',
   clipResolution: '720p',
   clipAspect: '16:9', // YouTube landscape
+  bindKlingElements: false, // scripts say: don't bind Kling elements for anyone already in the start frame
   multiShot: true,
   clipAudio: false,
   autoQc: true,
@@ -185,7 +187,7 @@ export class Pipeline {
     st.scenes = !p?.script ? 'blocked' : p.scenesLoadedAt ? 'done' : 'ready';
     const sceneGate = p?.scenesLoadedAt ? null : 'blocked';
     st.imagePrompts = sceneGate || (p.imageScanAt ? (any((s) => s.lint?.image?.some((l) => l.level === 'error')) ? 'warn' : 'done') : 'ready');
-    st.characters = sceneGate || (p.characters.length && p.characters.every((c) => c.elementId && (c.approved || c.elementSource === 'existing')) ? 'done' : 'ready');
+    st.characters = sceneGate || (p.characters.length && p.characters.every((c) => c.approved && c.sheet?.files?.length) ? 'done' : p.characters.some((c) => c.hfMatch === 'suggested' && !c.approved) ? 'warn' : 'ready');
     const own = (fn) => (s) => (s.startImage ? true : fn(s));
     st.images = sceneGate || (all(own((s) => s.image?.status === 'done')) ? 'done' : any((s) => s.image?.status === 'running') ? 'running' : 'ready');
     st.imageQc = sceneGate || (all(own((s) => s.image?.qc?.pass)) ? 'done' : any((s) => s.image?.qc && !s.image.qc.pass) ? 'warn' : 'ready');
@@ -219,7 +221,7 @@ export class Pipeline {
     // Seed characters from the cast (keeps existing sheets/elements by name).
     for (const c of this.p.cast) {
       if (!this.p.characters.some((x) => x.name.toLowerCase() === c.name.toLowerCase())) {
-        this.p.characters.push({ id: `char-${slug(c.name).toLowerCase()}`, name: c.name, aliases: c.aliases || [c.name], kind: c.kind || 'Characters', description: c.description || '', sheet: null, elementId: null, approved: false });
+        this.p.characters.push({ id: `char-${slug(c.name).toLowerCase()}`, name: c.name, aliases: c.aliases || [c.name], elementName: c.elementName || null, kind: c.kind || 'Characters', description: c.description || '', sheet: null, elementId: null, approved: false });
       }
     }
     this.log(`Script loaded: ${parsed.scenes.length} scenes, ${this.p.cast.length} cast members, ${Object.keys(lyrics).length} lyric anchors`);
@@ -314,6 +316,10 @@ export class Pipeline {
     const lyrics = parseLyrics(md);
     this.p.script = { ...this.p.script, title: parsed.title, sharedNegative: parsed.sharedNegative, ...parseStyleLocks(md), reparsedAt: Date.now() };
     this.p.cast = parseCast(md);
+    for (const c of this.p.cast) {
+      const ch = this.p.characters.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+      if (ch) Object.assign(ch, { aliases: c.aliases || ch.aliases, elementName: c.elementName || ch.elementName || null });
+    }
     this.p.draftScenes = parsed.scenes.map((s) => ({ ...s, lyrics: s.lyrics || lyrics[s.number] || '' }));
     if (this.p.scenesLoadedAt || loadScenes) this.loadScenes({ reparse: false });
     else this.save();
@@ -411,34 +417,96 @@ export class Pipeline {
   }
 
   // Looks for existing sheets in characters/ and existing Kling elements with the same name.
+  // Whole Higgsfield Elements library (newest first), completed elements only.
+  async listHiggsElements() {
+    const all = [];
+    let cursor;
+    for (let page = 0; page < 20; page++) {
+      const res = await this.hub.call('higgsfield', 'manage_reference_elements', { action: 'list', size: 100, ...(cursor != null ? { cursor } : {}) });
+      const items = res.items || res.elements || [];
+      all.push(...items.map(normalizeElement));
+      if (!items.length || res.next_cursor == null || res.next_cursor === cursor) break;
+      cursor = res.next_cursor;
+    }
+    return all.filter((e) => e.status === 'completed');
+  }
+
+  // Scans the characters folder and the Higgsfield Elements library. Script-named and exact-name elements are
+  // used straight away; loose matches (e.g. Milo → Milo-Diwali-Sheet) are only suggested until approved.
   async scanCharacters() {
     return this.task('characters:scan', 'Scanning characters', async () => {
-      const files = fs.readdirSync(this.sub('characters')).filter((f) => /\.(png|jpe?g)$/i.test(f));
+      const files = fs.readdirSync(this.sub('characters')).filter((f) => /\.(png|jpe?g)$/i.test(f) && !/_hf-element\.png$/i.test(f));
       let elements = [];
       try {
-        const res = await this.hub.call('kling', 'element_list', {});
-        elements = (Array.isArray(res) ? res : res.elements || res.items || res.data || res.list || []).filter((e) => e && e.id);
-      } catch (err) { this.log(`Kling element list unavailable: ${err.message}`); }
+        elements = await this.listHiggsElements();
+        this.p.hfElements = elements.map(({ id, name, category, preview, cover, description }) => ({ id, name, category, preview, cover, description }));
+        this.log(`Higgsfield Elements library: ${elements.length} completed element(s)`);
+      } catch (err) { this.log(`Higgsfield Elements library unavailable: ${err.message}`); }
       for (const c of this.p.characters) {
+        const r = elements.length ? matchElement(c, elements) : { best: null, candidates: [] };
+        c.hfCandidates = r.candidates.slice(0, 8);
+        if (r.best && (!c.hfElement || c.hfMatch === 'suggested') && c.sheet?.source !== 'generated') {
+          await this.useHiggsElement(c, r.best, r.how);
+          continue;
+        }
         const mine = files.filter((f) => f.toLowerCase().startsWith(slug(c.name).toLowerCase())).sort();
         if (mine.length && !c.sheet?.files?.length) {
           c.sheet = { status: 'done', source: 'folder', files: mine.map((f) => this.sub('characters', f)), at: Date.now() };
           this.log(`${c.name}: found ${mine.length} sheet image(s) in the characters folder`);
         }
-        const el = elements.find((e) => String(e.name || '').toLowerCase() === c.name.toLowerCase());
-        if (el && !c.elementId) {
-          c.elementId = String(el.id);
-          c.elementSource = 'existing';
-          this.log(`${c.name}: reusing Kling element ${el.id}`);
-        }
-        if (c.elementId && !c.sheet?.files?.length) {
-          try {
-            const file = await this.download(await this.elementCover(c.elementId), this.sub('characters', `${slug(c.name)}_element.png`));
-            c.sheet = { status: 'done', source: 'kling-element', files: [file], at: Date.now() };
-          } catch (err) { this.log(`${c.name}: could not fetch the element's cover image — ${err.message}`); }
-        }
       }
       this.bindElements();
+    });
+  }
+
+  // Binds a Higgsfield element to a character and downloads its full-size picture as the sheet.
+  async useHiggsElement(c, el, how = 'picked') {
+    const file = this.sub('characters', `${slug(c.name)}_hf-element.png`);
+    try { await this.download(el.cover, file); } catch { await this.download(el.preview, file); }
+    c.hfElement = { id: el.id, name: el.name, mediaIds: el.medias.map((m) => m.id), cover: el.cover, preview: el.preview };
+    c.hfMatch = how;
+    c.sheet = { status: 'done', source: 'hf-element', files: [file], hfJobIds: el.medias.map((m) => m.id), at: Date.now() };
+    // Elements named by the script or matching exactly are already-approved designs; suggestions need a human OK.
+    c.approved = how === 'script' || how === 'exact' || how === 'picked';
+    this.log(`${c.name}: Higgsfield element ${el.name}${how === 'suggested' ? ' (suggested — please confirm)' : ''}`);
+  }
+
+  async pickHiggsElement(id, elementId) {
+    const c = this.character(id);
+    return this.task(`char:${id}`, `Element for ${c.name}`, async () => {
+      if (!elementId) {
+        Object.assign(c, { hfElement: null, hfMatch: null, approved: false });
+        if (c.sheet?.source === 'hf-element') c.sheet = null;
+        return;
+      }
+      const res = await this.hub.call('higgsfield', 'manage_reference_elements', { action: 'get', element_id: elementId });
+      const el = normalizeElement(res.element || res);
+      this.need(el.cover, 'That element has no image.');
+      await this.useHiggsElement(c, el, 'picked');
+    });
+  }
+
+  // Saves an approved generated/folder sheet to the Higgsfield Elements library.
+  async saveHiggsElement(id) {
+    const c = this.character(id);
+    this.need(c.approved && c.sheet?.files?.length, `Approve ${c.name}'s sheet first.`);
+    return this.task(`char:${id}`, `Higgsfield element for ${c.name}`, async () => {
+      const medias = [];
+      if (c.sheet.hfJobIds?.length && c.sheet.urls?.length) {
+        c.sheet.hfJobIds.slice(0, 2).forEach((jid, i) => medias.push({ id: jid, url: c.sheet.urls[i], type: 'image_job' }));
+      } else {
+        for (const f of c.sheet.files.slice(0, 2)) { const up = await this.sandbox.uploadLocal(f); medias.push({ id: up.mediaId, url: up.url, type: 'media_input' }); }
+      }
+      const category = c.kind === 'Items' ? 'prop' : c.kind === 'Scenes' ? 'environment' : 'character';
+      const res = await this.hub.call('higgsfield', 'manage_reference_elements', {
+        action: 'create', name: (c.elementName || `${slug(c.name).replace(/_/g, '-')}-Sheet`).slice(0, 32), category,
+        description: `${this.p.name} — ${c.name}${c.description ? `: ${c.description.replace(/\s+/g, ' ').slice(0, 300)}` : ''}`, medias,
+      });
+      const el = normalizeElement(res.element || res);
+      this.need(el.id, `Higgsfield did not return an element: ${JSON.stringify(res).slice(0, 200)}`);
+      c.hfElement = { id: el.id, name: el.name, mediaIds: medias.map((m) => m.id), cover: el.cover, preview: el.preview };
+      c.hfMatch = 'saved';
+      this.log(`${c.name}: saved to Higgsfield Elements as ${el.name}`);
     });
   }
 
@@ -462,7 +530,9 @@ export class Pipeline {
           refs: [{ hfJobId: cover.jobId }],
         });
         const closeFile = await this.download(close.url, this.sub('characters', `${slug(c.name)}_closeup.png`));
-        c.sheet = { status: 'done', source: 'generated', provider: 'higgsfield', files: [coverFile, closeFile], hfJobIds: [cover.jobId, close.jobId], at: Date.now(), prompt };
+        c.sheet = { status: 'done', source: 'generated', provider: 'higgsfield', files: [coverFile, closeFile], hfJobIds: [cover.jobId, close.jobId], urls: [cover.url, close.url], at: Date.now(), prompt };
+        c.hfElement = null;
+        c.hfMatch = null;
         c.elementId = null; // new design → new element
         this.log(`${c.name}: character sheet ready — review and approve it`);
       } catch (err) {
@@ -628,7 +698,10 @@ export class Pipeline {
       this.touch();
       try {
         // Character sheets (+ the set reference scene) go in as image references; names are spelled out in the prompt.
-        const chars = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c?.sheet?.files?.[0]);
+        const sceneChars = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c?.approved && c.sheet?.files?.[0]);
+        // Models that understand <<<element_id>>> get the Higgsfield element in the prompt; others get its picture as a reference.
+        const viaPlaceholder = ELEMENT_PLACEHOLDER_MODELS.has(settings.imageModel) ? sceneChars.filter((c) => c.hfElement) : [];
+        const chars = sceneChars.filter((c) => !viaPlaceholder.includes(c));
         const refs = chars.map((c) => (c.sheet.hfJobIds?.[0] ? { hfJobId: c.sheet.hfJobIds[0] } : c.sheet.hfRef ||= { file: c.sheet.files[0] }));
         const refScene = s.refSceneId ? this.scene(s.refSceneId).image : null;
         if (refScene?.file) refs.push(refScene.jobId ? { hfJobId: refScene.jobId } : refScene);
@@ -637,7 +710,8 @@ export class Pipeline {
           refScene?.file ? `Reference image ${chars.length + 1} is the approved image of this same set — keep its layout, colors and lighting.` : '',
           refs.length ? 'Do not copy the reference sheets\' layout or background; compose a new full scene.' : '',
         ].filter(Boolean).join(' ');
-        const { url, jobId } = await this.higgsImage({ prompt: guide ? `${guide}\n\n${usePrompt}` : usePrompt, refs, onProgress: (pr) => { s.image.detail = pr.detail; this.touch(); } });
+        const scenePrompt = viaPlaceholder.length ? this.withElementRefs(usePrompt, viaPlaceholder.map((c) => ({ id: c.hfElement.id, name: c.name, aliases: c.aliases }))) : usePrompt;
+        const { url, jobId } = await this.higgsImage({ prompt: guide ? `${guide}\n\n${scenePrompt}` : scenePrompt, refs, onProgress: (pr) => { s.image.detail = pr.detail; this.touch(); } });
         const file = await this.download(url, this.sub('images', `${fileTag(s)}_v${n}.png`));
         s.image = { ...s.image, status: 'done', url, file, jobId, prompt: usePrompt, at: Date.now() };
         s.imageAttempts = [...(s.imageAttempts || []), { n, file, url, jobId, provider: 'higgsfield', prompt: usePrompt, at: Date.now() }];
@@ -734,7 +808,7 @@ export class Pipeline {
       const mouthy = [...t.matchAll(/\b(talks?|talking|sings?|singing|eats?|eating|drinks?|drinking|blows? a kiss)\b/gi)]
         .find((m) => !/\b(no|not|without|never|nor)\b[^.\n]{0,20}$/i.test(t.slice(Math.max(0, m.index - 30), m.index)));
       if (mouthy) L.push({ level: 'warn', msg: `"${mouthy[0]}" needs mouth movement — rewrite as body language.` });
-      const missingEl = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c && !c.elementId);
+      const missingEl = !settings.bindKlingElements ? [] : (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c && !c.elementId);
       if (missingEl.length) L.push({ level: 'warn', msg: `No Kling element for: ${missingEl.map((c) => c.name).join(', ')}.` });
       if ((s.elements || []).length > 3 && /v3_0$/.test(settings.clipModel)) L.push({ level: 'info', msg: `Only the first 3 elements bind on ${settings.clipModel}.` });
       s.lint = { ...s.lint, video: L };
@@ -758,7 +832,7 @@ export class Pipeline {
       const n = (s.clipAttempts?.length || 0) + 1;
       const basePrompt = prompt || composeVideoPrompt(s, this.p.script.sharedNegative);
       const max = /v3_0$/.test(settings.clipModel) ? 3 : 7;
-      const elements = (s.elements || []).slice(0, max);
+      const elements = settings.bindKlingElements ? (s.elements || []).slice(0, max) : [];
       s.clip = { status: 'running', provider: 'kling', model: settings.clipModel, at: Date.now(), attempt: n, duration: this.clipDuration(s) };
       s.clipApproved = false;
       this.touch();
