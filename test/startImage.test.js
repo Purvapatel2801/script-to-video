@@ -109,3 +109,29 @@ test('generated together, 8B waits for 8A\'s clip and starts from its last frame
   assert.match(order[1], /lastframe\.png$/);
   assert.equal(lastFrames.length, 1);
 });
+
+test('Load Scenes re-reads the .md (script loaded before the update, or edited since)', async () => {
+  const { pl } = setup();
+  // Simulate a project saved by an older version: scenes without startImage.
+  for (const s of [...pl.p.draftScenes, ...pl.p.scenes]) delete s.startImage;
+  assert.equal(pl.findScene('8B').startImage, undefined);
+  pl.loadScenes();
+  assert.equal(pl.findScene('8B').startImage.from, '8A');
+  pl.scanImagePrompts();
+  assert.deepEqual(pl.findScene('8B').lint.image.map((l) => l.level), ['info']);
+});
+
+test('part scenes with an empty image prompt continue from the previous part (8B ← 8A, 8C ← 8B)', async () => {
+  const { pl } = setup();
+  const md = fs.readFileSync(pl.p.script.file, 'utf8')
+    .replace('**Start image:** the last clean frame of Scene 8A (no new image needed).\n', '**Image Prompt**\n\n```\n```\n')
+    + '\n### Scene 8C — Turkey Dance: "Stomp your feet!" — 1:55.0–2:02.0 (generate 7s)\n\n**Video Prompt**\n\n```\nSubject: Tom\nSHOT 1 (0–7 s): Tom stomps.\n```\n';
+  fs.writeFileSync(pl.p.script.file, md);
+  pl.loadScenes();
+  assert.deepEqual([pl.findScene('8B').startImage.from, pl.findScene('8C').startImage.from], ['8A', '8B']);
+  assert.ok(pl.findScene('8B').startImage.inferred);
+  pl.scanImagePrompts();
+  assert.ok(!pl.p.scenes.some((s) => s.lint.image.some((l) => l.level === 'error')));
+  const v = pl.view().scenes.find((s) => s.number === '8C');
+  assert.equal(v.sourceNumber, '8B');
+});

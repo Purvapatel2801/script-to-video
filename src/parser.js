@@ -59,9 +59,9 @@ export function parseScript(markdown) {
   return {
     title,
     sharedNegative,
-    scenes: scenes
+    scenes: inferStartImages(scenes
       .map((s, i) => buildScene(s, i))
-      .filter((s) => s.imagePrompt || s.videoPrompt),
+      .filter((s) => s.imagePrompt || s.videoPrompt || s.startImage)),
   };
 }
 
@@ -171,16 +171,32 @@ function buildScene(raw, index) {
 //   "Start image: the last clean frame of Scene 8A (no new image needed)"  → { from: '8A', mode: 'lastFrame' }
 //   "Start image: same image as Scene 8A" / Image Prompt "Reuse Scene 8A's image" → { from: '8A', mode: 'image' }
 export function parseStartImage(startText, imagePrompt, ownNumber) {
-  const lastFrame = /\b(last|final|end(?:ing)?)\s+(?:clean\s+|good\s+)?frame\b/i;
+  const lastFrame = /\b(last|final|end(?:ing)?)\s+(?:clean\s+|good\s+|still\s+)?frame\b|\bwhere\s+(?:scene\s+)?\d+[a-z]?\s+(?:ends|left off)\b/i;
   const pick = (text) => {
-    const m = (text || '').match(/\bScene\s+(\d+[a-z]?)\b/i);
+    // "Scene 8A", or a bare part number right after of/from/as/like ("frame of 8A", "same as 8A") —
+    // capital letter only, so "3D cartoon", "2k" or "16:9" never count.
+    const m = (text || '').match(/\bScene\s+(\d+[a-z]?)\b/i) || (text || '').match(/\b(?:of|from|as|like)\s+(\d{1,3}[A-H])\b/);
     if (!m || m[1].toLowerCase() === String(ownNumber).toLowerCase()) return null;
     return { from: m[1], mode: lastFrame.test(text) ? 'lastFrame' : 'image', note: text.replace(/\*\*/g, '').trim() };
   };
   if (startText) return pick(startText);
   // A short image prompt that only points at another scene's picture.
-  if (imagePrompt && imagePrompt.length < 220 && /\b(same|reuse|re-use|use|continue|continuation|no new image)\b/i.test(imagePrompt)) return pick(imagePrompt);
+  if (imagePrompt && imagePrompt.length < 300 && /\b(same|reuse|re-use|use|continue[sd]?|continuation|no new image|last (?:clean )?frame|starts? from|none|n\/a)\b/i.test(imagePrompt)) return pick(imagePrompt);
   return null;
+}
+
+// A part scene (8B, 8C …) with no image prompt and no Start image line continues from the previous part.
+function inferStartImages(scenes) {
+  for (let i = 0; i < scenes.length; i++) {
+    const s = scenes[i];
+    if (s.startImage || s.imagePrompt) continue;
+    const m = String(s.number).match(/^(\d+)([b-h])$/i);
+    if (!m) continue;
+    const prevNum = `${m[1]}${String.fromCharCode(m[2].charCodeAt(0) - 1)}`.toLowerCase();
+    const prev = scenes.find((x) => String(x.number).toLowerCase() === prevNum) || (i > 0 && String(scenes[i - 1].number).startsWith(m[1]) ? scenes[i - 1] : null);
+    if (prev) s.startImage = { from: prev.number, mode: 'lastFrame', inferred: true, note: `No image prompt — continues from the last frame of Scene ${prev.number}.` };
+  }
+  return scenes;
 }
 
 function toSeconds(tc) {

@@ -109,7 +109,7 @@ const reuseNote = (s) => s.startImage?.mode === 'lastFrame'
   ? `Starts from the last frame of Scene ${s.sourceNumber || s.startImage.from}'s clip — no image of its own.`
   : `Uses Scene ${s.sourceNumber || s.startImage?.from}'s image — no image of its own.`;
 const reuseCard = (s, extra) => h('div.card.reuse',
-  sceneTitle(s, h('span.pill', `↳ Scene ${s.sourceNumber || s.startImage.from}`)),
+  sceneTitle(s, h('span.pill', `↳ Scene ${s.sourceNumber || s.startImage.from}${s.startImage.inferred ? ' (auto)' : ''}`)),
   h('div.media', s.sourceImage ? img(s.sourceImage) : `Scene ${s.startImage.from} has no image yet`),
   h('div.small.run', reuseNote(s)),
   s.startImage.note && h('div.small.muted', `Script: “${s.startImage.note}”`),
@@ -260,7 +260,7 @@ const VIEWS = {
     return needScenes() || [
       ...header('6 · Scan image prompts', 'Checks every Image Prompt against the channel rules: style lock, 16:9 framing, camera framing, text-risk props, closed mouths and toddler safety. Edit prompts right here.'),
       h('div.toolbar', h('button.primary', { onclick: () => call('scan:images') }, p.imageScanAt ? 'Re-scan' : 'Scan image prompts')),
-      h('div.grid', p.scenes.map((s) => h(`div.card${s.lint?.image?.some((l) => l.level === 'error') ? '.failed' : ''}`,
+      h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s, p.imageScanAt ? lintList(s.lint?.image) : null) : h(`div.card${s.lint?.image?.some((l) => l.level === 'error') ? '.failed' : ''}`,
         sceneTitle(s, (s.characters || []).map(charName).join(', ')),
         h('textarea', { value: s.imagePrompt, onchange: (e) => call('scene:update', s.id, { imagePrompt: e.target.value }) }),
         p.imageScanAt ? lintList(s.lint?.image) : h('div.small.muted', 'Not scanned yet')))),

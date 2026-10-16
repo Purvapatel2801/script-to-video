@@ -303,19 +303,19 @@ export class Pipeline {
     }
     this.p.timing.lastApply = { at: Date.now(), done, errors, backup };
     this.log(`Timing applied to ${done.length} scene(s): ${done.join(', ') || 'none'}. Script updated: ${file}${errors.length ? ` — problems: ${errors.join('; ')}` : ''}`);
-    this.reparseScript();
+    this.reparseScript({ loadScenes: false });
     if (errors.length) throw new Error(errors.join('\n'));
   }
 
   // Re-reads the script .md after an in-app edit, keeping song, timing, characters and generated assets.
-  reparseScript() {
+  reparseScript({ loadScenes = true } = {}) {
     const md = fs.readFileSync(this.p.script.file, 'utf8');
     const parsed = parseScript(md);
     const lyrics = parseLyrics(md);
     this.p.script = { ...this.p.script, title: parsed.title, sharedNegative: parsed.sharedNegative, ...parseStyleLocks(md), reparsedAt: Date.now() };
     this.p.cast = parseCast(md);
     this.p.draftScenes = parsed.scenes.map((s) => ({ ...s, lyrics: s.lyrics || lyrics[s.number] || '' }));
-    if (this.p.scenesLoadedAt) this.loadScenes();
+    if (this.p.scenesLoadedAt || loadScenes) this.loadScenes({ reparse: false });
     else this.save();
   }
 
@@ -326,7 +326,10 @@ export class Pipeline {
   }
 
   // ---------- 5. load scenes ----------
-  loadScenes() {
+  // Re-reads the script .md first (so edits to the file and parser improvements are picked up), then
+  // builds the production scene list, keeping images/clips already made for unchanged scenes.
+  loadScenes({ reparse = true } = {}) {
+    if (reparse && this.p?.script?.file && fs.existsSync(this.p.script.file)) return this.reparseScript();
     this.need(this.p?.draftScenes?.length, 'Load the script first.');
     const prev = new Map(this.p.scenes.map((s) => [s.id, s]));
     this.p.scenes = this.p.draftScenes.map((d) => {
