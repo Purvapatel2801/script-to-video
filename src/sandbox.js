@@ -23,8 +23,8 @@ export class Sandbox {
     this.log = log;
   }
 
-  async exec(command, { timeout = 110, imagePaths } = {}) {
-    const args = { command, timeout_seconds: timeout };
+  async exec(command, { timeout = 110, imagePaths, background = false } = {}) {
+    const args = background ? { command, background: true } : { command, timeout_seconds: timeout };
     if (imagePaths?.length) args.image_paths = imagePaths;
     const res = await this.hub.call('higgsfield', 'sandbox_exec', args);
     return { ...res, images: res.images || [] };
@@ -36,11 +36,10 @@ export class Sandbox {
     const dir = `${ROOT}/jobs/${id}`;
     const b64 = fs.readFileSync(path.join(SCRIPTS_DIR, script)).toString('base64');
     const argStr = args.map(shq).join(' ');
-    await this.exec(
-      `mkdir -p ${dir} && cd ${dir} && echo ${b64} | base64 -d > ${script} && ` +
-      `(nohup python3 ${script} ${argStr} > out.log 2>&1; echo $? > exit_code) > /dev/null 2>&1 & echo started`,
-      { timeout: 30 },
-    );
+    // Write the script, then start it with the tool's own background mode — sandbox_exec waits for
+    // shell-backgrounded (&) children, so a plain `&` job hits the foreground timeout.
+    await this.exec(`mkdir -p ${dir} && cd ${dir} && echo ${b64} | base64 -d > ${script} && echo ok`, { timeout: 30 });
+    await this.exec(`cd ${dir} && python3 ${script} ${argStr} > out.log 2>&1; echo $? > exit_code`, { background: true });
     const deadline = Date.now() + timeoutMin * 60_000;
     while (Date.now() < deadline) {
       await sleep(5000);
