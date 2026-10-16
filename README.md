@@ -1,0 +1,97 @@
+# Script to Video Studio
+
+This is an Electron desktop app. It takes an episode's video script (`.md`) and its rendered song (`.mp3`) and turns them into a finished, QC-checked MP4. Each step runs in order:
+
+- **Kling** (via MCP) makes character sheets, Kling elements, scene images and multi-shot clips.
+- **The Higgsfield MCP cloud sandbox** does the song transcription, frame-by-frame clip checks, the final edit, overlays and loudness mastering.
+- **Claude** (Anthropic API) does the visual QC of images, clips and the final episode.
+- **You** approve every image and clip before it moves on.
+
+## Run
+
+You need Node.js 20 or newer.
+
+```powershell
+cd C:\Users\LENOVO\script-to-video\script-to-video
+npm install
+npm start
+```
+
+Other commands: `npm test` runs the tests, and `npm run dist` builds an installer into `dist/`.
+
+### First-time setup
+
+1. Click **Connect** next to Higgsfield and Kling. Each one opens your browser to sign in with OAuth.
+2. Open **Settings → Anthropic API key** and paste your key. You need this for the AI QC steps.
+
+## The 16 steps
+
+| # | Step | What happens |
+|---|---|---|
+| 1 | **Create video folder** | Makes `<Episode>/` with `script, audio, characters, images, clips, qc, overlays, final`. All state is saved in `project.json`, so you can close the app and resume later. |
+| 2 | **Load script** | **Option 1:** pick a `.md` file. **Option 2:** paste a Claude doc link + tab name — the app opens the doc in your browser; export that tab (doc name → Export → Markdown) and the app picks the file up from Downloads automatically. The script is copied into `script/`, and the app reads the scenes, the Cast table, the `CHARACTER REFERENCE SHEET` blocks, the Scene/Character Style Locks, the shared negative prompt, the lyric lines from the Final Cut Timing table, and the On-Screen Text/Overlays table. |
+| 3 | **Upload song** | Copies the MP3 into `audio/` and uploads it to Higgsfield storage. |
+| 4 | **Verify timings** | The Higgsfield sandbox transcribes the song word by word with faster-whisper. Each scene's lyric line is found in the audio, and its start and end are compared with the script. Accepting a change updates the scene's timecode and duration, and re-times the `SHOT n (a–b)` windows in its video prompt. If the script has no lyrics, the script timeline is scaled to the real song length. |
+| 5 | **Load scenes** | Locks the scene list for production. It also detects which characters appear in each scene. |
+| 6 | **Scan image prompts** | Checks each image prompt for: the style lock, the 16:9 frame, camera framing, props likely to produce text (signs, labels), mouth words, toddler-safety staging and prompt length. You can edit prompts in place. |
+| 7 | **Character sheets & elements** | Click **Scan** to pick up sheets from `characters/` (for example `Milo_front.png`) and Kling elements that already have the same name. Or generate a sheet on Higgsfield (turnaround + close-up, 16:9). A reused Kling element's cover image is downloaded and used as that character's sheet. Then **Approve** it and **Save as Kling element**. Element IDs are bound to every scene the character appears in. |
+| 8 | **Generate images** | Higgsfield `gpt_image_2_5` · sunburst · 16:9 · 2k, with each character's approved sheet passed as an image reference. You can pick an earlier approved scene as the set reference. Generate Scene 1 first and approve it before the rest. |
+| 9 | **Image QC** | Claude checks each image against its prompt and the reference sheets: character match, subjects, text, anatomy, framing, props, mouths, style and safety. Failing images are regenerated with a corrected prompt (up to *N* retries). |
+| 10 | **Approve images** | You review each image. You can pick an earlier version or edit the prompt and regenerate. |
+| 11 | **Scan video prompts** | Checks each scene's video prompt for: the Subject line, SHOT beats, a camera move that differs from the previous scene, a 3–15s length, SHOT windows that fit inside the clip, the no-lip-sync line, mouth words and element bindings. |
+| 12 | **Generate clips** | Kling `kling-video-v3_0` at **720p** with **multi-shot camera** on. The approved image is the first frame and the elements are bound. Negative prompts are added as `Avoid: …`. |
+| 13 | **Clip QC (frame by frame)** | Each clip is uploaded to the Higgsfield sandbox, which scans every frame for black, frozen and cut frames. It also checks duration and resolution. 48 timestamped frames are sent to Claude, which checks for character drift, morphing, extra limbs, lip movement, text and missing SHOT beats. Failing clips are regenerated. |
+| 14 | **Approve clips** | You watch and approve each clip. You can switch between versions. |
+| 15 | **Final video** | The sandbox cuts each clip to its verified scene time (holding the last frame if a clip is short) and scales to 1080p. It burns in the text and logo overlays you edited in the app, masters the song to **-14 LUFS / -1 dBTP**, muxes everything and runs final QC: duration vs song, resolution, audio present, loudness, true peak, black frames, plus Claude's review of the whole episode. The result is saved as `final/<Episode>_Full.mp4`. |
+| 16 | **Preview & download MP4** | Watch the finished episode in the app (jump to any scene), see its QC summary, then **Download MP4…** to save a copy anywhere (defaults to your Downloads folder). Every download is listed with its path. |
+
+QC reports are saved in `qc/`, both as JSON and as frame contact sheets.
+
+## Script format
+
+The Little Hop Kids template works as-is, including Claude Docs' Markdown export (prompts in code blocks, escaped characters, "Coco the kitten"-style names matched as "Coco"). See `samples/example-episode.md` for a short complete example.
+
+| Script section | What the app does with it |
+|---|---|
+| `### Scene N — Name — 0:00–0:07 (7s)` | Scene heading: number, name, timecode and clip length |
+| `**Image Prompt:**` / `**Video Prompt:**` (bullets) | The prompts sent to Kling |
+| `Scene negative:` / `Duration:` lines | Scene negative prompt and clip length |
+| `**Shared Kling negative prompt:**` + code block | Added to every clip's prompt |
+| Cast table (`Character/prop \| …`) + `CHARACTER REFERENCE SHEET — Name` blocks | Characters and the descriptions used for their sheets |
+| `Scene Style Lock: "…"` / `Character Reference Style Lock: "…"` | Style text for scene images and character sheets |
+| Final Cut Timing table (`Scene \| Lyric line(s) covered \| …`) | Lyric anchors for timing verification. A `Lyrics:` line inside a scene also works. |
+| A table under an "Overlays" or "On-Screen Text" heading (`Text \| Start \| End \| Position`) | The overlay list in step 15 |
+
+## Settings worth knowing
+
+| Setting | Default |
+|---|---|
+| QC model | `claude-opus-5-5`, effort `high` |
+| Auto QC + regenerate | on, 2 retries |
+| Character sheets + scene images | Higgsfield. Defaults: model **gpt_image_2_5**, variant **sunburst**, **16:9**, **2k**, quality high — changeable in Settings → Images (Reset to defaults restores them) |
+| Clip model | Kling AI `kling-video-v3_0`, **720p**, **multi-shot camera on**, no audio (the song is the soundtrack) |
+| Final render | 1920×1080, -14 LUFS, -1 dBTP |
+
+QC requests turn on Anthropic's server-side refusal fallback (`fallbacks: "default"`). If Claude declines a review, the item is marked for human review instead of being counted as passed or failed.
+
+## Files
+
+```
+src/main.js            Electron main process, IPC
+src/pipeline.js        The 15-step pipeline and project state
+src/parser.js          Script parsing (scenes, cast, locks, lyrics, overlays)
+src/timing.js          Lyric-to-audio alignment and SHOT re-timing
+src/qc.js              Claude vision QC (structured verdicts)
+src/sandbox.js         Higgsfield sandbox jobs and media upload
+src/sandbox-scripts/   transcribe.py, clipqc.py, assemble.py (run in the sandbox)
+src/mcp.js             MCP client with OAuth (Higgsfield, Kling)
+src/providers.js       Kling and Higgsfield helpers (polling, uploads)
+renderer/              Wizard UI
+```
+
+## Troubleshooting
+
+- **Activity log** (bottom bar): shows every MCP call and response.
+- **Sign-in**: uses loopback port `47823`. Allow it if Windows Firewall asks.
+- **Kling result links**: expire after 24 hours. The app downloads every result straight away, and re-uploads local files to Kling when it needs them again.
+- **Sandbox restarted mid-job**: retry the step. Every job downloads its own inputs again.

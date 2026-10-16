@@ -1,0 +1,831 @@
+// The production pipeline: one episode folder, 15 steps from script to final MP4.
+// All state lives in <episode>/project.json so a run can be closed and resumed.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  parseScript, parseCast, parseStyleLocks, parseLyrics, parseOverlays, charactersInScene,
+  composeVideoPrompt, fileTag, sceneRange, formatTime,
+} from './parser.js';
+import { proposeTimings, applyTiming } from './timing.js';
+import { Generator, findId, findUrls, findHiggsJobId } from './providers.js';
+import { Sandbox } from './sandbox.js';
+import { QualityChecker } from './qc.js';
+
+export const STEPS = [
+  { key: 'folder', title: 'Create video folder' },
+  { key: 'script', title: 'Load script' },
+  { key: 'song', title: 'Upload song (MP3)' },
+  { key: 'timing', title: 'Verify song timings' },
+  { key: 'scenes', title: 'Load scenes' },
+  { key: 'imagePrompts', title: 'Scan image prompts' },
+  { key: 'characters', title: 'Character sheets & elements' },
+  { key: 'images', title: 'Generate scene images' },
+  { key: 'imageQc', title: 'Image QC' },
+  { key: 'imageApproval', title: 'Approve images' },
+  { key: 'videoPrompts', title: 'Scan video prompts' },
+  { key: 'clips', title: 'Generate clips' },
+  { key: 'clipQc', title: 'Clip QC (frame by frame)' },
+  { key: 'clipApproval', title: 'Approve clips' },
+  { key: 'final', title: 'Assemble final video' },
+  { key: 'preview', title: 'Preview & download MP4' },
+];
+
+// Every image (character sheets and scenes) is made on Higgsfield. These are the Settings defaults.
+export const IMAGE_DEFAULTS = Object.freeze({ imageModel: 'gpt_image_2_5', imageVariant: 'sunburst', imageAspect: '16:9', imageResolution: '2k', imageQuality: 'high' });
+
+// Higgsfield request params for the chosen model (each model takes different knobs).
+export function imageParams(s) {
+  const p = { model: s.imageModel, aspect_ratio: s.imageAspect };
+  if (s.imageModel === 'gpt_image_2_5') Object.assign(p, { variant: s.imageVariant, resolution: s.imageResolution, quality: s.imageQuality });
+  else if (s.imageModel === 'seedream_v5_pro') p.resolution = s.imageResolution === '4k' ? '2k' : s.imageResolution; // tops out at 2k
+  else if (s.imageModel === 'seedream_v4_5') p.quality = s.imageQuality === 'high' || s.imageQuality === 'max' || s.imageQuality === 'xhigh' ? 'high' : 'basic';
+  return p;
+}
+
+export function imageLabel(s) {
+  return ['Higgsfield', s.imageModel, s.imageModel === 'gpt_image_2_5' ? s.imageVariant : null, s.imageAspect, s.imageModel !== 'seedream_v4_5' ? s.imageResolution : null].filter(Boolean).join(' · ');
+}
+
+export const PIPELINE_DEFAULTS = {
+  ...IMAGE_DEFAULTS,
+  clipModel: 'kling-video-v3_0',
+  clipResolution: '720p',
+  multiShot: true,
+  clipAudio: false,
+  autoQc: true,
+  qcMaxRetries: 2,
+  qcModel: 'claude-opus-5-5',
+  qcEffort: 'high',
+  whisperModel: 'small',
+  finalWidth: 1920,
+  finalHeight: 1080,
+  lufs: -14,
+  truePeak: -1,
+};
+
+const SUBDIRS = ['script', 'audio', 'characters', 'images', 'clips', 'qc', 'overlays', 'final'];
+const KLING_URL_TTL = 20 * 3600_000; // Kling result URLs expire after 24h
+const slug = (s) => s.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export class Pipeline {
+  constructor({ hub, getSettings, getApiKey, log = () => {}, emit = () => {} }) {
+    this.hub = hub;
+    this.getSettings = () => ({ ...PIPELINE_DEFAULTS, ...getSettings() });
+    this.getApiKey = getApiKey;
+    this.log = log;
+    this.emit = emit;
+    this.sandbox = new Sandbox(hub, log);
+    this.p = null;
+    this.busy = new Map(); // task key -> label
+  }
+
+  // ---------- project / folder ----------
+  createProject(parentDir, name) {
+    const dir = path.join(parentDir, slug(name) || 'Episode');
+    if (fs.existsSync(path.join(dir, 'project.json'))) return this.openProject(dir);
+    for (const d of ['', ...SUBDIRS]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    this.p = {
+      version: 2, name, dir, createdAt: Date.now(),
+      script: null, cast: [], draftScenes: [], scenes: [], song: null, timing: null,
+      characters: [], overlays: [], final: null, scenesLoadedAt: null,
+    };
+    this.log(`Created episode folder ${dir}`);
+    this.save();
+    return this.p;
+  }
+
+  openProject(dir) {
+    this.p = JSON.parse(fs.readFileSync(path.join(dir, 'project.json'), 'utf8'));
+    this.p.dir = dir;
+    for (const d of SUBDIRS) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    // Anything that was mid-flight when the app closed is no longer running.
+    const unstick = (job) => { if (job?.status === 'running') { job.status = 'interrupted'; job.error = 'App was closed while this was running.'; } };
+    for (const s of this.p.scenes) { unstick(s.image); unstick(s.clip); }
+    for (const c of this.p.characters) unstick(c.sheet);
+    unstick(this.p.final);
+    unstick(this.p.timing);
+    this.log(`Opened ${this.p.name}`);
+    this.save();
+    return this.p;
+  }
+
+  save() {
+    if (!this.p) return;
+    fs.writeFileSync(path.join(this.p.dir, 'project.json'), JSON.stringify(this.p, null, 2));
+    this.emit('project:changed', this.view());
+  }
+
+  touch() { this.emit('project:changed', this.view()); }
+
+  view() {
+    return this.p && { ...this.p, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
+  }
+
+  sub(...parts) { return path.join(this.p.dir, ...parts); }
+  need(cond, msg) { if (!cond) throw new Error(msg); }
+  scene(id) { const s = this.p.scenes.find((x) => x.id === id); this.need(s, `Unknown scene ${id}`); return s; }
+  character(id) { const c = this.p.characters.find((x) => x.id === id); this.need(c, `Unknown character ${id}`); return c; }
+
+  async task(key, label, fn) {
+    if (this.busy.has(key)) throw new Error(`${label} is already running.`);
+    this.busy.set(key, label);
+    this.touch();
+    try { return await fn(); } finally { this.busy.delete(key); this.save(); }
+  }
+
+  gen() { return new Generator(this.hub, { pollSeconds: 6, timeoutMinutes: 25 }, this.log); }
+  qc() {
+    const s = this.getSettings();
+    const key = this.getApiKey();
+    this.need(key, 'Add your Anthropic API key in Settings to run AI QC.');
+    return new QualityChecker({ apiKey: key, model: s.qcModel, effort: s.qcEffort, log: this.log });
+  }
+
+  // ---------- step states (for the stepper) ----------
+  stepStates() {
+    const p = this.p;
+    const st = {};
+    const scenes = p?.scenes || [];
+    const all = (fn) => scenes.length > 0 && scenes.every(fn);
+    const any = (fn) => scenes.some(fn);
+    st.folder = p ? 'done' : 'ready';
+    st.script = !p ? 'blocked' : p.script ? 'done' : 'ready';
+    st.song = !p?.script ? 'blocked' : p.song?.url ? 'done' : 'ready';
+    st.timing = !p?.song?.url ? 'blocked' : p.timing?.verifiedAt ? (p.timing.proposals?.some((x) => x.changed && !x.applied && !x.dismissed) ? 'warn' : 'done') : 'ready';
+    st.scenes = !p?.script ? 'blocked' : p.scenesLoadedAt ? 'done' : 'ready';
+    const sceneGate = p?.scenesLoadedAt ? null : 'blocked';
+    st.imagePrompts = sceneGate || (p.imageScanAt ? (any((s) => s.lint?.image?.some((l) => l.level === 'error')) ? 'warn' : 'done') : 'ready');
+    st.characters = sceneGate || (p.characters.length && p.characters.every((c) => c.elementId && (c.approved || c.elementSource === 'existing')) ? 'done' : 'ready');
+    st.images = sceneGate || (all((s) => s.image?.status === 'done') ? 'done' : any((s) => s.image?.status === 'running') ? 'running' : 'ready');
+    st.imageQc = sceneGate || (all((s) => s.image?.qc?.pass) ? 'done' : any((s) => s.image?.qc && !s.image.qc.pass) ? 'warn' : 'ready');
+    st.imageApproval = sceneGate || (all((s) => s.imageApproved) ? 'done' : 'ready');
+    st.videoPrompts = sceneGate || (p.videoScanAt ? (any((s) => s.lint?.video?.some((l) => l.level === 'error')) ? 'warn' : 'done') : 'ready');
+    st.clips = sceneGate || (all((s) => s.clip?.status === 'done') ? 'done' : any((s) => s.clip?.status === 'running') ? 'running' : 'ready');
+    st.clipQc = sceneGate || (all((s) => s.clip?.qc?.pass) ? 'done' : any((s) => s.clip?.qc && !s.clip.qc.pass) ? 'warn' : 'ready');
+    st.clipApproval = sceneGate || (all((s) => s.clipApproved) ? 'done' : 'ready');
+    st.final = !all((s) => s.clipApproved) ? 'blocked' : p.final?.status === 'done' ? (p.final.allPassed ? 'done' : 'warn') : p.final?.status === 'running' ? 'running' : 'ready';
+    st.preview = p?.final?.status !== 'done' || !p.final.file ? 'blocked' : p.final.downloads?.length ? 'done' : 'ready';
+    return st;
+  }
+
+  // ---------- 2. load script ----------
+  loadScript(mdFile, source = { type: 'file' }) {
+    this.need(this.p, 'Create or open a video folder first.');
+    const target = this.sub('script', path.basename(mdFile));
+    if (path.resolve(mdFile) !== path.resolve(target)) fs.copyFileSync(mdFile, target);
+    const md = fs.readFileSync(target, 'utf8');
+    const parsed = parseScript(md);
+    this.need(parsed.scenes.length, 'No scenes found. Scenes need headings like "### Scene 1 — Name — 0:00–0:08 (8s)" with Image/Video Prompt sections.');
+    const lyrics = parseLyrics(md);
+    this.p.script = { file: target, title: parsed.title, sharedNegative: parsed.sharedNegative, ...parseStyleLocks(md), loadedAt: Date.now(), source: { ...source, originalFile: mdFile } };
+    if (source.type === 'claude') this.p.claudeSource = { url: source.url, tab: source.tab };
+    this.p.cast = parseCast(md);
+    this.p.draftScenes = parsed.scenes.map((s) => ({ ...s, lyrics: s.lyrics || lyrics[s.number] || '' }));
+    const parsedOverlays = parseOverlays(md).map((o, i) => ({ id: `ov-${Date.now()}-${i}`, ...o }));
+    if (!this.p.overlays.length) this.p.overlays = parsedOverlays;
+    this.p.timing = null;
+    this.p.scenesLoadedAt = null;
+    // Seed characters from the cast (keeps existing sheets/elements by name).
+    for (const c of this.p.cast) {
+      if (!this.p.characters.some((x) => x.name.toLowerCase() === c.name.toLowerCase())) {
+        this.p.characters.push({ id: `char-${slug(c.name).toLowerCase()}`, name: c.name, aliases: c.aliases || [c.name], kind: c.kind || 'Characters', description: c.description || '', sheet: null, elementId: null, approved: false });
+      }
+    }
+    this.log(`Script loaded: ${parsed.scenes.length} scenes, ${this.p.cast.length} cast members, ${Object.keys(lyrics).length} lyric anchors`);
+    this.save();
+    return this.p;
+  }
+
+  // ---------- 3. song ----------
+  async uploadSong(file) {
+    this.need(this.p?.script, 'Load the script first.');
+    return this.task('song', 'Uploading song', async () => {
+      const target = this.sub('audio', path.basename(file));
+      if (path.resolve(file) !== path.resolve(target)) fs.copyFileSync(file, target);
+      this.p.song = { file: target, status: 'uploading' };
+      this.touch();
+      const { mediaId, url } = await this.sandbox.uploadLocal(target);
+      this.p.song = { file: target, mediaId, url, uploadedAt: Date.now() };
+      this.p.timing = null;
+      this.log(`Song uploaded to Higgsfield storage`);
+    });
+  }
+
+  // ---------- 4. verify timings ----------
+  async verifyTiming() {
+    this.need(this.p?.song?.url, 'Upload the song first.');
+    return this.task('timing', 'Verifying song timings', async () => {
+      this.p.timing = { status: 'running', step: 'transcribing in Higgsfield sandbox' };
+      this.touch();
+      const transcript = await this.sandbox.transcribe(this.p.song.url, this.getSettings().whisperModel, (step) => { this.p.timing.step = step; this.touch(); });
+      fs.writeFileSync(this.sub('audio', 'transcript.json'), JSON.stringify(transcript, null, 1));
+      this.p.song.duration = transcript.duration;
+      this.p.song.words = transcript.words.length;
+      const proposals = proposeTimings(this.p.draftScenes, transcript);
+      const scriptEnd = Math.max(0, ...proposals.map((x) => x.old?.end || 0));
+      this.p.timing = {
+        status: 'done', verifiedAt: Date.now(), proposals, songDuration: transcript.duration, scriptEnd,
+        transcriptPreview: transcript.segments.slice(0, 80),
+      };
+      const changed = proposals.filter((x) => x.changed).length;
+      this.log(`Song is ${transcript.duration}s (script plans ${scriptEnd}s). ${changed} scene timing(s) differ.`);
+    });
+  }
+
+  applyTimings(ids) {
+    const set = new Set(ids);
+    for (const prop of this.p.timing.proposals) {
+      if (!set.has(prop.id)) continue;
+      const s = this.p.draftScenes.find((x) => x.id === prop.id);
+      Object.assign(s, applyTiming(s, prop));
+      prop.applied = true;
+      // Keep already-loaded scenes in sync too.
+      const live = this.p.scenes.find((x) => x.id === prop.id);
+      if (live) Object.assign(live, { timecode: s.timecode, duration: s.duration, videoPrompt: s.videoPrompt });
+    }
+    this.log(`Applied ${set.size} timing update(s) — SHOT windows re-timed in the video prompts.`);
+    this.save();
+  }
+
+  dismissTiming(id) {
+    const prop = this.p.timing.proposals.find((x) => x.id === id);
+    if (prop) prop.dismissed = true;
+    this.save();
+  }
+
+  // ---------- 5. load scenes ----------
+  loadScenes() {
+    this.need(this.p?.draftScenes?.length, 'Load the script first.');
+    const prev = new Map(this.p.scenes.map((s) => [s.id, s]));
+    this.p.scenes = this.p.draftScenes.map((d) => {
+      const old = prev.get(d.id) || {};
+      const chars = charactersInScene(d, this.p.characters).map((c) => c.id);
+      return {
+        ...d, characters: chars,
+        imagePrompt: old.imagePrompt && old.sourceImagePrompt === d.imagePrompt ? old.imagePrompt : d.imagePrompt,
+        sourceImagePrompt: d.imagePrompt,
+        refSceneId: old.refSceneId || null,
+        image: old.image || null, imageAttempts: old.imageAttempts || [], imageApproved: old.imageApproved || false,
+        clip: old.clip || null, clipAttempts: old.clipAttempts || [], clipApproved: old.clipApproved || false,
+        lint: old.lint || {},
+      };
+    });
+    this.p.scenesLoadedAt = Date.now();
+    this.log(`Loaded ${this.p.scenes.length} scenes`);
+    this.save();
+  }
+
+  updateScene(id, patch) {
+    const s = this.scene(id);
+    for (const k of ['imagePrompt', 'videoPrompt', 'duration', 'refSceneId', 'characters', 'timecode']) if (k in patch) s[k] = patch[k];
+    this.save();
+    return s;
+  }
+
+  // ---------- 6. scan image prompts ----------
+  scanImagePrompts() {
+    const lock = this.p.script?.sceneStyleLock || '';
+    for (const s of this.p.scenes) {
+      const t = s.imagePrompt || '';
+      const L = [];
+      if (!t.trim()) L.push({ level: 'error', msg: 'Image prompt is empty.' });
+      if (lock && !t.includes(lock.slice(0, 50))) L.push({ level: 'warn', msg: 'Scene Style Lock wording is missing or changed.' });
+      if (!/16:9/.test(t)) L.push({ level: 'warn', msg: 'Does not state "Full 16:9 frame".' });
+      if (!/(close[- ]?up|medium|wide|establishing|shot|eye[- ]level|low angle|high angle|overhead|bird'?s[- ]eye|framing|over[- ]the[- ]shoulder)/i.test(t)) L.push({ level: 'warn', msg: 'No camera framing stated.' });
+      const textRisk = t.match(/\b(signs?|labels?|letters?|text|logos?|posters?|banners?|written|captions?|book cover|newspaper|alphabet)\b/i);
+      if (textRisk) L.push({ level: 'error', msg: `"${textRisk[0]}" may make the model render text — use plain/blank props.` });
+      const mouth = [...t.matchAll(/\b(open mouth|talking|singing|eating|drinking|blowing a kiss|teeth|laughing out loud)\b/gi)]
+        .find((m) => !/\b(no|not|without|never|nor)\b[^.\n]{0,20}$/i.test(t.slice(Math.max(0, m.index - 30), m.index)));
+      if (mouth) L.push({ level: 'warn', msg: `"${mouth[0]}" conflicts with the closed-mouth rule.` });
+      if (/\bstove|top of (the )?stairs|edge\b/i.test(t) && /toddler|child|kid|baby/i.test(t)) L.push({ level: 'warn', msg: 'Check toddler-safety staging (stove / stairs / edge).' });
+      const limit = 8000;
+      if (t.length > limit) L.push({ level: 'warn', msg: `Prompt is ${t.length} characters; the image model may truncate after ~${limit}.` });
+      s.characters = charactersInScene(s, this.p.characters).map((c) => c.id);
+      if (!s.characters.length) L.push({ level: 'info', msg: 'No cast member detected in this scene.' });
+      s.lint = { ...s.lint, image: L };
+    }
+    this.p.imageScanAt = Date.now();
+    this.save();
+  }
+
+  // ---------- 7. characters ----------
+  addCharacter(name) {
+    this.need(name?.trim(), 'Name is required.');
+    const id = `char-${slug(name).toLowerCase()}-${Date.now() % 10000}`;
+    this.p.characters.push({ id, name: name.trim(), kind: 'Characters', description: '', sheet: null, elementId: null, approved: false });
+    this.save();
+  }
+
+  updateCharacter(id, patch) {
+    const c = this.character(id);
+    for (const k of ['name', 'description', 'kind', 'elementId']) if (k in patch) c[k] = patch[k];
+    if ('elementId' in patch) this.bindElements();
+    this.save();
+  }
+
+  // Looks for existing sheets in characters/ and existing Kling elements with the same name.
+  async scanCharacters() {
+    return this.task('characters:scan', 'Scanning characters', async () => {
+      const files = fs.readdirSync(this.sub('characters')).filter((f) => /\.(png|jpe?g)$/i.test(f));
+      let elements = [];
+      try {
+        const res = await this.hub.call('kling', 'element_list', {});
+        elements = (Array.isArray(res) ? res : res.elements || res.items || res.data || res.list || []).filter((e) => e && e.id);
+      } catch (err) { this.log(`Kling element list unavailable: ${err.message}`); }
+      for (const c of this.p.characters) {
+        const mine = files.filter((f) => f.toLowerCase().startsWith(slug(c.name).toLowerCase())).sort();
+        if (mine.length && !c.sheet?.files?.length) {
+          c.sheet = { status: 'done', source: 'folder', files: mine.map((f) => this.sub('characters', f)), at: Date.now() };
+          this.log(`${c.name}: found ${mine.length} sheet image(s) in the characters folder`);
+        }
+        const el = elements.find((e) => String(e.name || '').toLowerCase() === c.name.toLowerCase());
+        if (el && !c.elementId) {
+          c.elementId = String(el.id);
+          c.elementSource = 'existing';
+          this.log(`${c.name}: reusing Kling element ${el.id}`);
+        }
+        if (c.elementId && !c.sheet?.files?.length) {
+          try {
+            const file = await this.download(await this.elementCover(c.elementId), this.sub('characters', `${slug(c.name)}_element.png`));
+            c.sheet = { status: 'done', source: 'kling-element', files: [file], at: Date.now() };
+          } catch (err) { this.log(`${c.name}: could not fetch the element's cover image — ${err.message}`); }
+        }
+      }
+      this.bindElements();
+    });
+  }
+
+  async createSheet(id) {
+    const c = this.character(id);
+    return this.task(`char:${id}`, `Character sheet for ${c.name}`, async () => {
+      c.sheet = { status: 'running', source: 'generated', at: Date.now() };
+      c.approved = false;
+      this.touch();
+      try {
+        const lock = this.p.script?.charStyleLock || this.p.script?.sceneStyleLock || 'Bright pastel 3D cartoon style for toddlers, soft lighting, clean shapes.';
+        const prompt = `${lock} Character reference sheet of ${c.name}${c.description ? `: ${c.description.replace(/\s+/g, ' ').slice(0, 1500)}` : ''}. `
+          + 'Plain light background, same lighting and scale: full-body turnaround front, three-quarter, side and back views in one row, '
+          + 'plus a row of head close-ups with toddler-safe expressions (happy, curious, calm, proud). Closed-mouth smiles. '
+          + 'No text, no labels, no letters, no watermark.';
+        const cover = await this.higgsImage({ prompt });
+        const coverFile = await this.download(cover.url, this.sub('characters', `${slug(c.name)}_sheet.png`));
+        // Second view (Kling elements need a cover plus 1–3 extra images).
+        const close = await this.higgsImage({
+          prompt: `Close-up of the exact same character shown in the reference image (${c.name}), front view, head and shoulders centered, same design, same colors, closed-mouth smile, plain light background, no text.`,
+          refs: [{ hfJobId: cover.jobId }],
+        });
+        const closeFile = await this.download(close.url, this.sub('characters', `${slug(c.name)}_closeup.png`));
+        c.sheet = { status: 'done', source: 'generated', provider: 'higgsfield', files: [coverFile, closeFile], hfJobIds: [cover.jobId, close.jobId], at: Date.now(), prompt };
+        c.elementId = null; // new design → new element
+        this.log(`${c.name}: character sheet ready — review and approve it`);
+      } catch (err) {
+        c.sheet = { ...c.sheet, status: 'error', error: err.message };
+        throw err;
+      }
+    });
+  }
+
+  approveCharacter(id, approved = true) {
+    const c = this.character(id);
+    this.need(!approved || c.sheet?.files?.length, 'Generate or add a sheet first.');
+    c.approved = approved;
+    this.save();
+  }
+
+  async createElement(id) {
+    const c = this.character(id);
+    this.need(c.approved, `Approve ${c.name}'s sheet before creating the element.`);
+    return this.task(`char:${id}`, `Kling element for ${c.name}`, async () => {
+      const gen = this.gen();
+      const fresh = c.sheet.klingUrls && Date.now() - c.sheet.at < KLING_URL_TTL;
+      const urls = fresh ? c.sheet.klingUrls : [];
+      if (!fresh) for (const f of c.sheet.files.slice(0, 4)) urls.push(await gen.klingUploadFile(f));
+      this.need(urls.length >= 2, `${c.name} needs at least 2 reference images (sheet + one more view). Add another image to the characters folder named "${slug(c.name)}_2.png" and rescan.`);
+      const res = await this.hub.call('kling', 'element_create', {
+        name: c.name,
+        description: (c.description || `${c.name}, recurring character`).replace(/\s+/g, ' ').slice(0, 400),
+        tags: [c.kind || 'Characters'],
+        resource: { cover: urls[0], secondary: urls.slice(1, 4).map((url, i) => ({ name: `view_${i + 1}`, inputType: 'URL', url })) },
+      });
+      const eid = findId(res, /^(element_?id|id)$/i);
+      this.need(eid, `Kling did not return an element id: ${JSON.stringify(res).slice(0, 200)}`);
+      c.elementId = String(eid);
+      c.elementSource = 'created';
+      this.bindElements();
+      this.log(`${c.name}: Kling element ${eid} created and bound to scenes`);
+    });
+  }
+
+  // Cover image URL of an existing Kling element (used as the image reference for reused elements).
+  async elementCover(elementId) {
+    const res = await this.hub.call('kling', 'element_get', { id: elementId });
+    const url = findId(res, /^cover$/i) || findUrls(res).find((u) => /\.(png|jpe?g|webp)(\?|$)/i.test(u.url))?.url;
+    this.need(url, `Kling element ${elementId} has no cover image.`);
+    return url;
+  }
+
+  // Saves each scene's element ids from its characters.
+  bindElements() {
+    for (const s of this.p.scenes) {
+      s.elements = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid))
+        .filter((c) => c?.elementId).map((c) => ({ id: c.elementId, name: c.name, aliases: c.aliases || [c.name], charId: c.id }));
+    }
+  }
+
+  // ---------- 8. images ----------
+  withElementRefs(text, elements) {
+    let out = text;
+    for (const e of elements) {
+      const names = [...(e.aliases || [e.name])].sort((a, b) => b.length - a.length).map(escapeRe).join('|');
+      out = out.replace(new RegExp(`\\b(?:${names})\\b`, 'gi'), `<<<${e.id}>>>`);
+    }
+    return out;
+  }
+
+  async klingUrlFor(asset) {
+    if (asset.provider === 'kling' && asset.url && Date.now() - (asset.at || 0) < KLING_URL_TTL) return asset.url;
+    if (asset.klingUpload && Date.now() - asset.klingUpload.at < KLING_URL_TTL) return asset.klingUpload.url;
+    const url = await this.gen().klingUploadFile(asset.file);
+    asset.klingUpload = { url, at: Date.now() };
+    return url;
+  }
+
+  // Higgsfield image generation with the image settings. refs: [{hfJobId} | {hfMediaId} | {file}]
+  async higgsImage({ prompt, refs = [], onProgress = () => {} }) {
+    const params = { ...imageParams(this.getSettings()), prompt, use_unlim: false };
+    const medias = [];
+    for (const r of refs.slice(0, 8)) medias.push({ value: await this.higgsRef(r), role: 'image_references' });
+    if (medias.length) params.medias = medias;
+    const res = await this.hub.call('higgsfield', 'generate_image', { params, context: 'Generate a consistent character/scene image for a scripted kids video.' });
+    if (res?.recovery_tool || res?.unlim_choice) throw new Error(`Higgsfield needs a decision: ${JSON.stringify(res).slice(0, 300)}`);
+    const jobId = findHiggsJobId(res);
+    this.need(jobId, `Higgsfield returned no job id: ${JSON.stringify(res).slice(0, 200)}`);
+    const url = await this.gen().higgsWait(jobId, 'image', onProgress);
+    return { url, jobId };
+  }
+
+  // A Higgsfield medias value for an asset: its own job id, a cached media id, or a fresh upload.
+  async higgsRef(asset) {
+    if (asset.hfJobId) return asset.hfJobId;
+    if (asset.hfMediaId) return asset.hfMediaId;
+    const { mediaId } = await this.sandbox.uploadLocal(asset.file);
+    asset.hfMediaId = mediaId;
+    return mediaId;
+  }
+
+  async generateImage(id, { prompt, auto = true } = {}) {
+    const s = this.scene(id);
+    const settings = this.getSettings();
+    return this.task(`image:${id}`, `Image for scene ${s.number}`, async () => {
+      const usePrompt = prompt || s.imagePrompt;
+      const n = (s.imageAttempts?.length || 0) + 1;
+      s.image = { status: 'running', provider: 'higgsfield', model: imageLabel(settings), at: Date.now(), attempt: n };
+      s.imageApproved = false;
+      this.touch();
+      try {
+        // Character sheets (+ the set reference scene) go in as image references; names are spelled out in the prompt.
+        const chars = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c?.sheet?.files?.[0]);
+        const refs = chars.map((c) => (c.sheet.hfJobIds?.[0] ? { hfJobId: c.sheet.hfJobIds[0] } : c.sheet.hfRef ||= { file: c.sheet.files[0] }));
+        const refScene = s.refSceneId ? this.scene(s.refSceneId).image : null;
+        if (refScene?.file) refs.push(refScene.jobId ? { hfJobId: refScene.jobId } : refScene);
+        const guide = [
+          ...chars.map((c, i) => `Reference image ${i + 1} is the character sheet for ${c.name} — draw ${c.name} exactly like it (face, proportions, outfit, colors).`),
+          refScene?.file ? `Reference image ${chars.length + 1} is the approved image of this same set — keep its layout, colors and lighting.` : '',
+          refs.length ? 'Do not copy the reference sheets\' layout or background; compose a new full scene.' : '',
+        ].filter(Boolean).join(' ');
+        const { url, jobId } = await this.higgsImage({ prompt: guide ? `${guide}\n\n${usePrompt}` : usePrompt, refs, onProgress: (pr) => { s.image.detail = pr.detail; this.touch(); } });
+        const file = await this.download(url, this.sub('images', `${fileTag(s)}_v${n}.png`));
+        s.image = { ...s.image, status: 'done', url, file, jobId, prompt: usePrompt, at: Date.now() };
+        s.imageAttempts = [...(s.imageAttempts || []), { n, file, url, jobId, provider: 'higgsfield', prompt: usePrompt, at: Date.now() }];
+        this.log(`Scene ${s.number}: image v${n} ready (${s.image.model})`);
+      } catch (err) {
+        s.image = { ...s.image, status: 'error', error: err.message };
+        this.log(`Scene ${s.number}: image failed — ${err.message}`);
+        return;
+      }
+      if (auto && settings.autoQc && this.getApiKey()) await this.#imageQcAndFix(s);
+    });
+  }
+
+  // ---------- 9. image QC ----------
+  async #imageQcAndFix(s) {
+    const settings = this.getSettings();
+    const verdict = await this.#runImageQc(s);
+    if (verdict.pass || verdict.refused) return;
+    const tries = (s.imageAttempts || []).length;
+    if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: image still failing QC after ${tries} attempts — needs human review`); return; }
+    this.log(`Scene ${s.number}: QC failed (${verdict.summary}) — regenerating with corrected prompt`);
+    this.busy.delete(`image:${s.id}`);
+    await this.generateImage(s.id, { prompt: verdict.fix_prompt || s.imagePrompt, auto: true });
+  }
+
+  async #runImageQc(s) {
+    s.image.qcStatus = 'running';
+    this.touch();
+    try {
+      const chars = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c?.sheet?.files?.[0])
+        .map((c) => ({ name: c.name, file: c.sheet.files[0] }));
+      const verdict = await this.qc().checkImage({ scene: { ...s, imagePrompt: s.image.prompt || s.imagePrompt }, image: { file: s.image.file }, characters: chars });
+      s.image.qc = { ...verdict, at: Date.now() };
+      s.image.qcStatus = verdict.pass ? 'pass' : 'fail';
+      fs.writeFileSync(this.sub('qc', `${fileTag(s)}_image_v${s.image.attempt}.json`), JSON.stringify(verdict, null, 2));
+      return verdict;
+    } catch (err) {
+      s.image.qcStatus = 'error';
+      s.image.qcError = err.message;
+      this.log(`Scene ${s.number}: image QC error — ${err.message}`);
+      return { pass: false, refused: true, summary: err.message };
+    } finally { this.save(); }
+  }
+
+  async imageQc(id, { fix = false } = {}) {
+    const s = this.scene(id);
+    this.need(s.image?.status === 'done', `Scene ${s.number} has no image yet.`);
+    if (fix) return this.#imageQcAndFix(s);
+    return this.task(`imageqc:${id}`, `QC image ${s.number}`, () => this.#runImageQc(s));
+  }
+
+  // ---------- 10. approval ----------
+  approveImage(id, approved = true) {
+    const s = this.scene(id);
+    this.need(!approved || s.image?.status === 'done', 'No image to approve.');
+    s.imageApproved = approved;
+    if (approved) s.imageApprovedAt = Date.now();
+    this.save();
+  }
+
+  useImageAttempt(id, n) {
+    const s = this.scene(id);
+    const a = s.imageAttempts.find((x) => x.n === n);
+    this.need(a, 'Unknown attempt');
+    s.image = { status: 'done', provider: 'higgsfield', url: a.url, file: a.file, jobId: a.jobId, prompt: a.prompt, at: a.at, attempt: n };
+    s.imageApproved = false;
+    this.save();
+  }
+
+  // ---------- 11. scan video prompts ----------
+  scanVideoPrompts() {
+    const settings = this.getSettings();
+    let prevCam = '';
+    for (const s of this.p.scenes) {
+      const t = s.videoPrompt || '';
+      const L = [];
+      if (!/^Subject\s*:/im.test(t)) L.push({ level: 'warn', msg: 'No "Subject:" line.' });
+      const shots = t.match(/^SHOT\s*\d+/gim) || [];
+      if (!shots.length) L.push({ level: 'warn', msg: 'No SHOT beats — multi-shot camera works best with SHOT 1/2/3 lines.' });
+      const cam = (t.match(/^Camera\s*:\s*(.+)$/im) || [])[1]?.trim().toLowerCase() || '';
+      if (!cam) L.push({ level: 'warn', msg: 'No "Camera:" line.' });
+      else if (cam === prevCam) L.push({ level: 'error', msg: 'Same camera move as the previous scene — vary it.' });
+      prevCam = cam;
+      const d = s.duration || 0;
+      if (!d) L.push({ level: 'warn', msg: 'No duration — clip will default to 5s.' });
+      if (d > 15) L.push({ level: 'error', msg: `${d}s is longer than Kling's 15s limit — split this scene.` });
+      if (d && d < 3) L.push({ level: 'warn', msg: `${d}s is under the 3s minimum — the clip will be trimmed in the edit.` });
+      for (const m of t.matchAll(/\((\d+(?:\.\d+)?)\s*[–—-]\s*(\d+(?:\.\d+)?)\s*s?\)/g)) {
+        if (d && parseFloat(m[2]) > d + 0.5) { L.push({ level: 'warn', msg: `SHOT window (${m[1]}–${m[2]}s) runs past the ${d}s clip.` }); break; }
+      }
+      if (!/no lip[- ]?sync/i.test(t)) L.push({ level: 'warn', msg: 'Missing "No lip sync." line.' });
+      const mouthy = [...t.matchAll(/\b(talks?|talking|sings?|singing|eats?|eating|drinks?|drinking|blows? a kiss)\b/gi)]
+        .find((m) => !/\b(no|not|without|never|nor)\b[^.\n]{0,20}$/i.test(t.slice(Math.max(0, m.index - 30), m.index)));
+      if (mouthy) L.push({ level: 'warn', msg: `"${mouthy[0]}" needs mouth movement — rewrite as body language.` });
+      const missingEl = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c && !c.elementId);
+      if (missingEl.length) L.push({ level: 'warn', msg: `No Kling element for: ${missingEl.map((c) => c.name).join(', ')}.` });
+      if ((s.elements || []).length > 3 && /v3_0$/.test(settings.clipModel)) L.push({ level: 'info', msg: `Only the first 3 elements bind on ${settings.clipModel}.` });
+      s.lint = { ...s.lint, video: L };
+    }
+    this.p.videoScanAt = Date.now();
+    this.save();
+  }
+
+  // ---------- 12. clips ----------
+  clipDuration(s) {
+    return Math.min(15, Math.max(3, Math.ceil(s.duration || 5)));
+  }
+
+  async generateClip(id, { prompt, auto = true } = {}) {
+    const s = this.scene(id);
+    const settings = this.getSettings();
+    this.need(s.imageApproved, `Approve scene ${s.number}'s image first.`);
+    return this.task(`clip:${id}`, `Clip for scene ${s.number}`, async () => {
+      this.bindElements();
+      const gen = this.gen();
+      const n = (s.clipAttempts?.length || 0) + 1;
+      const basePrompt = prompt || composeVideoPrompt(s, this.p.script.sharedNegative);
+      const max = /v3_0$/.test(settings.clipModel) ? 3 : 7;
+      const elements = (s.elements || []).slice(0, max);
+      s.clip = { status: 'running', provider: 'kling', model: settings.clipModel, at: Date.now(), attempt: n, duration: this.clipDuration(s) };
+      s.clipApproved = false;
+      this.touch();
+      try {
+        const args = [
+          { name: 'prompt', value: this.withElementRefs(basePrompt, elements) },
+          { name: 'duration', value: String(this.clipDuration(s)) },
+          { name: 'resolution', value: settings.clipResolution },
+          { name: 'prefer_multi_shots', value: String(!!settings.multiShot) },
+          { name: 'enable_audio', value: String(!!settings.clipAudio) },
+        ];
+        if (elements.length) args.push({ name: 'elements', value: JSON.stringify(elements.map((e) => ({ id: e.id, bindName: e.name }))) });
+        const inputName = /omni/.test(settings.clipModel) ? 'image_1' : 'first_image';
+        const res = await this.hub.call('kling', 'image_to_video', {
+          model: settings.clipModel, arguments: args,
+          inputs: [{ name: inputName, inputType: 'URL', url: await this.klingUrlFor(s.image) }],
+          rationale: `Scene ${s.number} clip for the user's kids' music video: approved keyframe as first frame, multi-shot camera per the SHOT beats, bound character elements.`,
+        });
+        const gid = findId(res, /generation_?id|task_?id/i);
+        this.need(gid, `Kling returned no generation id: ${JSON.stringify(res).slice(0, 200)}`);
+        s.clip.jobId = gid;
+        this.touch();
+        const url = await gen.klingWait(gid, 'video', (pr) => { s.clip.detail = pr.detail; this.touch(); });
+        const file = await this.download(url, this.sub('clips', `${fileTag(s)}_v${n}.mp4`));
+        s.clip = { ...s.clip, status: 'done', url, file, prompt: basePrompt, at: Date.now() };
+        s.clipAttempts = [...(s.clipAttempts || []), { n, file, url, prompt: basePrompt, at: Date.now() }];
+        this.log(`Scene ${s.number}: clip v${n} ready`);
+      } catch (err) {
+        s.clip = { ...s.clip, status: 'error', error: err.message };
+        this.log(`Scene ${s.number}: clip failed — ${err.message}`);
+        return;
+      }
+      if (auto && settings.autoQc && this.getApiKey()) await this.#clipQcAndFix(s);
+    });
+  }
+
+  // ---------- 13. clip QC ----------
+  async #clipQcAndFix(s) {
+    const settings = this.getSettings();
+    const verdict = await this.#runClipQc(s);
+    if (verdict.pass || verdict.refused) return;
+    const tries = (s.clipAttempts || []).length;
+    if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: clip still failing QC after ${tries} attempts — needs human review`); return; }
+    this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — regenerating`);
+    this.busy.delete(`clip:${s.id}`);
+    const fixed = verdict.fix_prompt ? composeVideoPrompt({ ...s, videoPrompt: verdict.fix_prompt }, this.p.script.sharedNegative) : undefined;
+    await this.generateClip(s.id, { prompt: fixed, auto: true });
+  }
+
+  async #runClipQc(s) {
+    const settings = this.getSettings();
+    s.clip.qcStatus = 'running';
+    s.clip.qcStep = 'uploading to Higgsfield sandbox';
+    this.touch();
+    try {
+      if (!s.clip.hfUrl) s.clip.hfUrl = (await this.sandbox.uploadLocal(s.clip.file)).url;
+      const [w, h] = settings.clipResolution === '1080p' ? [1920, 1080] : [1280, 720];
+      const { tech, sheets } = await this.sandbox.clipQc(s.clip.hfUrl, s.clip.duration || this.clipDuration(s), w, h, (step) => { s.clip.qcStep = step; this.touch(); });
+      s.clip.qcStep = 'AI frame review';
+      this.touch();
+      const sheetFiles = sheets.map((im, i) => {
+        const f = this.sub('qc', `${fileTag(s)}_clip_v${s.clip.attempt}_sheet${i + 1}.jpg`);
+        fs.writeFileSync(f, Buffer.from(im.base64, 'base64'));
+        return f;
+      });
+      const chars = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c?.sheet?.files?.[0])
+        .map((c) => ({ name: c.name, file: c.sheet.files[0] }));
+      const verdict = await this.qc().checkClip({ scene: s, prompt: s.clip.prompt || s.videoPrompt, sheets, tech, characters: chars });
+      if (tech.problems?.length) {
+        verdict.pass = false;
+        verdict.issues = [...tech.problems.map((p) => ({ severity: 'major', category: 'motion_artifact', description: `Technical: ${p}`, frame: '' })), ...verdict.issues];
+      }
+      s.clip.qc = { ...verdict, tech, sheets: sheetFiles, at: Date.now() };
+      s.clip.qcStatus = verdict.pass ? 'pass' : 'fail';
+      fs.writeFileSync(this.sub('qc', `${fileTag(s)}_clip_v${s.clip.attempt}.json`), JSON.stringify({ verdict, tech }, null, 2));
+      return verdict;
+    } catch (err) {
+      s.clip.qcStatus = 'error';
+      s.clip.qcError = err.message;
+      this.log(`Scene ${s.number}: clip QC error — ${err.message}`);
+      return { pass: false, refused: true, summary: err.message };
+    } finally { this.save(); }
+  }
+
+  async clipQc(id, { fix = false } = {}) {
+    const s = this.scene(id);
+    this.need(s.clip?.status === 'done', `Scene ${s.number} has no clip yet.`);
+    if (fix) return this.#clipQcAndFix(s);
+    return this.task(`clipqc:${id}`, `QC clip ${s.number}`, () => this.#runClipQc(s));
+  }
+
+  // ---------- 14. approval ----------
+  approveClip(id, approved = true) {
+    const s = this.scene(id);
+    this.need(!approved || s.clip?.status === 'done', 'No clip to approve.');
+    s.clipApproved = approved;
+    if (approved) s.clipApprovedAt = Date.now();
+    this.save();
+  }
+
+  useClipAttempt(id, n) {
+    const s = this.scene(id);
+    const a = s.clipAttempts.find((x) => x.n === n);
+    this.need(a, 'Unknown attempt');
+    s.clip = { status: 'done', provider: 'kling', url: a.url, file: a.file, prompt: a.prompt, at: a.at, attempt: n, duration: this.clipDuration(s) };
+    s.clipApproved = false;
+    this.save();
+  }
+
+  // ---------- overlays ----------
+  setOverlays(list) {
+    this.p.overlays = list.map((o, i) => ({ id: o.id || `ov-${Date.now()}-${i}`, ...o }));
+    this.save();
+  }
+
+  addOverlayImage(file) {
+    const target = this.sub('overlays', path.basename(file));
+    if (path.resolve(file) !== path.resolve(target)) fs.copyFileSync(file, target);
+    this.p.overlays.push({ id: `ov-${Date.now()}`, type: 'image', file: target, start: 0, end: Math.min(10, this.p.song?.duration || 10), position: 'top-right', size: 0.12 });
+    this.save();
+  }
+
+  // ---------- 15. final assembly ----------
+  async assemble({ force = false } = {}) {
+    const p = this.p;
+    const settings = this.getSettings();
+    this.need(p.song?.url, 'Upload the song first.');
+    const notApproved = p.scenes.filter((s) => !s.clipApproved);
+    this.need(force || !notApproved.length, `Approve every clip first (missing: scenes ${notApproved.map((s) => s.number).join(', ')}).`);
+    return this.task('final', 'Assembling final video', async () => {
+      p.final = { status: 'running', step: 'uploading clips', at: Date.now() };
+      this.touch();
+      try {
+        const clips = [];
+        let cursor = 0;
+        for (const s of p.scenes) {
+          if (!s.clip?.file) continue;
+          if (!s.clip.hfUrl) s.clip.hfUrl = (await this.sandbox.uploadLocal(s.clip.file)).url;
+          const r = sceneRange(s);
+          clips.push({ url: s.clip.hfUrl, start: r ? r.start : cursor });
+          cursor = (r ? r.start : cursor) + (s.duration || 5);
+        }
+        clips.sort((a, b) => a.start - b.start);
+        if (clips.length) clips[0].start = 0;
+        const overlays = [];
+        for (const o of p.overlays) {
+          if (o.type === 'image') {
+            if (!o.hfUrl) o.hfUrl = (await this.sandbox.uploadLocal(o.file)).url;
+            overlays.push({ type: 'image', url: o.hfUrl, start: +o.start, end: +o.end, position: o.position, size: +o.size || 0.12 });
+          } else if (o.text?.trim()) {
+            overlays.push({ type: 'text', text: o.text, start: +o.start, end: +o.end, position: o.position || 'bottom', size: +o.size || 0.075, color: o.color || 'white' });
+          }
+        }
+        const finalName = `${slug(p.name)}_Full.mp4`;
+        const upload = await this.sandbox.createUploadSlot(finalName, 'video/mp4');
+        p.final.step = 'rendering in Higgsfield sandbox';
+        this.touch();
+        const { result, sheets } = await this.sandbox.assemble({
+          song_url: p.song.url, clips, overlays,
+          width: settings.finalWidth, height: settings.finalHeight, fps: 30,
+          lufs: settings.lufs, true_peak: settings.truePeak, upload,
+        }, (step) => { p.final.step = step; this.touch(); });
+        this.need(result.uploaded, 'The sandbox could not upload the final video.');
+        await this.sandbox.confirm(upload.media_id, 'video');
+        p.final.step = 'downloading';
+        this.touch();
+        const file = await this.download(upload.url, this.sub('final', finalName));
+        const sheetFiles = sheets.map((im, i) => {
+          const f = this.sub('qc', `final_sheet${i + 1}.jpg`);
+          fs.writeFileSync(f, Buffer.from(im.base64, 'base64'));
+          return f;
+        });
+        let visual = null;
+        if (this.getApiKey() && sheets.length) {
+          p.final.step = 'AI review of the full episode';
+          this.touch();
+          const overlayText = p.overlays.map((o) => `${o.type === 'image' ? '[logo/image]' : `"${o.text}"`} ${formatTime(+o.start)}–${formatTime(+o.end)} at ${o.position}`).join('\n') || 'none';
+          visual = await this.qc().checkClip({
+            scene: { number: 'Final', name: p.name },
+            prompt: `Full assembled episode "${p.script.title}". Scenes in order:\n${p.scenes.map((s) => `${s.timecode} Scene ${s.number}: ${s.name}`).join('\n')}\n\nExpected overlays (these ARE allowed text):\n${overlayText}\n\nCheck overlays are legible, correctly timed and not covering faces, scene order is right, no black or broken frames.`,
+            sheets, tech: { checks: result.checks }, characters: [],
+          });
+        }
+        const allPassed = result.checks.every((c) => c.pass) && (!visual || visual.pass);
+        p.final = { status: 'done', file, url: upload.url, checks: result.checks, lufs: result.lufs, truePeak: result.true_peak, duration: result.duration, visual, sheets: sheetFiles, allPassed, at: Date.now() };
+        this.log(`Final video ready: ${file} — ${allPassed ? 'all QC checks passed' : 'some QC checks failed'}`);
+      } catch (err) {
+        p.final = { ...p.final, status: 'error', error: err.message };
+        throw err;
+      }
+    });
+  }
+
+  // ---------- 16. preview & download ----------
+  // Copies the final MP4 to a place the person chose and records it.
+  saveFinalCopy(dest) {
+    const f = this.p?.final;
+    this.need(f?.status === 'done' && f.file && fs.existsSync(f.file), 'Render the final video first (step 15).');
+    if (!/\.mp4$/i.test(dest)) dest += '.mp4';
+    if (path.resolve(dest) !== path.resolve(f.file)) fs.copyFileSync(f.file, dest);
+    f.downloads = [...(f.downloads || []), { path: dest, at: Date.now(), bytes: fs.statSync(dest).size }];
+    this.log(`Final video saved to ${dest}`);
+    this.save();
+    return dest;
+  }
+
+  async download(url, file) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`Download failed (${r.status}) for ${url.slice(0, 80)}`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+    return file;
+  }
+}

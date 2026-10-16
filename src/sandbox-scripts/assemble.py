@@ -1,0 +1,135 @@
+# Joins clips to the song timeline, adds overlays, masters audio, runs final QC and uploads.
+# Usage: assemble.py <manifest.json>
+import json, os, re, subprocess, sys, urllib.request
+M = json.load(open(sys.argv[1]))
+W, H, FPS = M.get("width", 1920), M.get("height", 1080), M.get("fps", 30)
+os.makedirs("asm", exist_ok=True)
+os.chdir("asm")
+
+def run(args, check=True):
+    p = subprocess.run(args, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise SystemExit(f"FAILED: {' '.join(args[:6])}...\n{p.stderr[-3000:]}")
+    return p
+
+def step(msg):
+    print("STEP", msg, flush=True)
+
+step("download")
+urllib.request.urlretrieve(M["song_url"], "song_in")
+song_dur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "song_in"]).stdout)
+for i, c in enumerate(M["clips"]):
+    urllib.request.urlretrieve(c["url"], f"c{i:03d}.mp4")
+for i, o in enumerate(M.get("overlays", [])):
+    if o.get("type") == "image" and o.get("url"):
+        urllib.request.urlretrieve(o["url"], f"ov{i:03d}.png")
+
+step("normalize clips")
+segs = []
+for i, c in enumerate(M["clips"]):
+    start = c["start"]
+    end = M["clips"][i + 1]["start"] if i + 1 < len(M["clips"]) else song_dur
+    target = max(0.5, end - start)
+    cdur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f"c{i:03d}.mp4"]).stdout)
+    pad = max(0.0, target - cdur)
+    vf = (f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
+          f"fps={FPS},setsar=1")
+    if pad > 0.01:
+        vf += f",tpad=stop_mode=clone:stop_duration={pad:.3f}"
+    run(["ffmpeg", "-y", "-loglevel", "error", "-i", f"c{i:03d}.mp4", "-vf", vf, "-t", f"{target:.3f}", "-an",
+         "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", f"s{i:03d}.mp4"])
+    segs.append(f"s{i:03d}.mp4")
+with open("list.txt", "w") as f:
+    f.writelines(f"file '{s}'\n" for s in segs)
+run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "video.mp4"])
+
+step("overlays")
+font = run(["fc-match", "-f", "%{file}", "Montserrat:bold"]).stdout or "DejaVuSans-Bold"
+inputs, chain, last = ["-i", "video.mp4"], [], "[0:v]"
+pos_xy = {"top": ("(w-text_w)/2", "h*0.07"), "center": ("(w-text_w)/2", "(h-text_h)/2"),
+          "bottom": ("(w-text_w)/2", "h*0.86-text_h"), "lower-third": ("w*0.06", "h*0.72")}
+img_xy = {"top-left": ("W*0.03", "H*0.04"), "top-right": ("W-w-W*0.03", "H*0.04"), "bottom-left": ("W*0.03", "H-h-H*0.04"),
+          "bottom-right": ("W-w-W*0.03", "H-h-H*0.04"), "center": ("(W-w)/2", "(H-h)/2"), "top": ("(W-w)/2", "H*0.04"),
+          "bottom": ("(W-w)/2", "H-h-H*0.04"), "lower-third": ("W*0.06", "H*0.70")}
+n_in = 1
+for i, o in enumerate(M.get("overlays", [])):
+    a, b = float(o["start"]), float(o["end"])
+    fade = min(0.3, (b - a) / 3)
+    alpha = f"if(lt(t,{a}+{fade}),(t-{a})/{fade},if(gt(t,{b}-{fade}),({b}-t)/{fade},1))"
+    if o.get("type") == "image":
+        inputs += ["-loop", "1", "-i", f"ov{i:03d}.png"]
+        scale = float(o.get("size", 0.15))
+        x, y = img_xy.get(o.get("position", "top-right"), img_xy["top-right"])
+        chain.append(f"[{n_in}:v]scale={int(W * scale)}:-1,format=rgba,fade=t=in:st={a}:d={fade}:alpha=1,fade=t=out:st={b - fade}:d={fade}:alpha=1[ov{i}]")
+        chain.append(f"{last}[ov{i}]overlay=x={x}:y={y}:enable='between(t,{a},{b})':shortest=1[v{i}]")
+        n_in += 1
+    else:
+        with open(f"ov{i:03d}.txt", "w", encoding="utf-8") as tf:
+            tf.write(o["text"])
+        x, y = pos_xy.get(o.get("position", "bottom"), pos_xy["bottom"])
+        size = int(H * float(o.get("size", 0.075)))
+        color = o.get("color", "white")
+        chain.append(f"{last}drawtext=fontfile='{font}':textfile='ov{i:03d}.txt':expansion=none:x={x}:y={y}:fontsize={size}:"
+                     f"fontcolor={color}:borderw={max(2, size // 12)}:bordercolor=black@0.85:alpha='{alpha}':"
+                     f"enable='between(t,{a},{b})'[v{i}]")
+    last = f"[v{i}]"
+if chain:
+    run(["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", ";".join(chain), "-map", last,
+         "-t", f"{song_dur:.3f}", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "video_ov.mp4"])
+else:
+    os.rename("video.mp4", "video_ov.mp4")
+
+step("master audio")
+I, TP = M.get("lufs", -14.0), M.get("true_peak", -1.0)
+p = run(["ffmpeg", "-hide_banner", "-i", "song_in", "-af", f"loudnorm=I={I}:TP={TP}:LRA=11:print_format=json", "-f", "null", "-"])
+meas = json.loads(re.findall(r"\{[^{}]*\}", p.stderr)[-1])
+af = (f"loudnorm=I={I}:TP={TP}:LRA=11:measured_I={meas['input_i']}:measured_TP={meas['input_tp']}:"
+      f"measured_LRA={meas['input_lra']}:measured_thresh={meas['input_thresh']}:offset={meas['target_offset']}:linear=true,"
+      f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo")
+run(["ffmpeg", "-y", "-loglevel", "error", "-i", "song_in", "-af", af, "-c:a", "aac", "-b:a", "192k", "song.m4a"])
+
+step("mux")
+run(["ffmpeg", "-y", "-loglevel", "error", "-i", "video_ov.mp4", "-i", "song.m4a", "-map", "0:v", "-map", "1:a",
+     "-c:v", "copy", "-c:a", "copy", "-t", f"{song_dur:.3f}", "-movflags", "+faststart", "final.mp4"])
+
+step("final qc")
+probe = json.loads(run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", "final.mp4"]).stdout)
+v = next(s for s in probe["streams"] if s["codec_type"] == "video")
+has_audio = any(s["codec_type"] == "audio" for s in probe["streams"])
+fdur = float(probe["format"]["duration"])
+eb = run(["ffmpeg", "-hide_banner", "-nostats", "-i", "final.mp4", "-af", "ebur128=peak=true", "-f", "null", "-"]).stderr
+li = re.findall(r"I:\s+(-?[\d.]+) LUFS", eb)
+tp = re.findall(r"Peak:\s+(-?[\d.]+) dBFS", eb)
+lufs = float(li[-1]) if li else None
+peak = float(tp[-1]) if tp else None
+bl = run(["ffmpeg", "-hide_banner", "-i", "final.mp4", "-vf", "blackdetect=d=0.3:pix_th=0.10", "-an", "-f", "null", "-"]).stderr
+black = [(float(a), float(b)) for a, b in re.findall(r"black_start:([\d.]+) black_end:([\d.]+)", bl)]
+checks = [
+    {"name": "Duration matches song", "pass": abs(fdur - song_dur) <= 0.25, "detail": f"{fdur:.2f}s vs song {song_dur:.2f}s"},
+    {"name": f"Resolution {W}x{H}", "pass": (int(v["width"]), int(v["height"])) == (W, H), "detail": f"{v['width']}x{v['height']}"},
+    {"name": "Audio track present", "pass": has_audio, "detail": "aac 48 kHz" if has_audio else "missing"},
+    {"name": f"Loudness {I} LUFS ±1", "pass": lufs is not None and abs(lufs - I) <= 1.0, "detail": f"{lufs} LUFS"},
+    {"name": f"True peak ≤ {TP} dBTP", "pass": peak is not None and peak <= TP + 0.2, "detail": f"{peak} dBTP"},
+    {"name": "No black stretches", "pass": not black, "detail": str(black) if black else "none"},
+]
+# Sheets for a visual check of overlays / continuity across the whole episode (24 frames, 2 sheets).
+for old in [f for f in os.listdir(".") if f.startswith("final_sheet")]:
+    os.remove(old)
+run(["ffmpeg", "-y", "-loglevel", "error", "-i", "final.mp4", "-vf",
+     f"fps={24 / fdur:.5f},scale=320:-2,drawtext=fontfile='{font}':text='%{{pts\\:hms}}':x=6:y=6:fontsize=16:"
+     f"fontcolor=white:box=1:boxcolor=black@0.6,tile=4x3:padding=2:margin=2", "-q:v", "6", "final_sheet%d.jpg"])
+sheets = sorted(os.path.abspath(f) for f in os.listdir(".") if f.startswith("final_sheet"))[:4]
+
+step("upload")
+up = M.get("upload")
+uploaded = False
+if up:
+    r = run(["curl", "-sS", "-f", "-X", "PUT", "-H", f"Content-Type: {up.get('content_type', 'video/mp4')}", "--upload-file", "final.mp4", up["upload_url"]], check=False)
+    uploaded = r.returncode == 0
+    if not uploaded:
+        r = run(["curl", "-sS", "-f", "-X", "PUT", "-H", f"Content-Type: {up.get('content_type', 'video/mp4')}", "-H", "If-None-Match: *",
+                 "--upload-file", "final.mp4", up["upload_url"]], check=False)
+        uploaded = r.returncode == 0
+json.dump({"duration": round(fdur, 2), "song_duration": round(song_dur, 2), "lufs": lufs, "true_peak": peak, "checks": checks,
+           "sheets": sheets, "uploaded": uploaded, "size": os.path.getsize("final.mp4")}, open("result.json", "w"))
+print("DONE", json.dumps({"checks": [c["pass"] for c in checks], "uploaded": uploaded}))

@@ -1,0 +1,46 @@
+{
+  "name": "script-to-video-studio",
+  "version": "1.0.0",
+  "description": "Desktop app: turn a Markdown video script into images (Higgsfield/Kling) and clips (Kling/Higgsfield) via MCP.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder",
+    "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win",
+    "dist:linux": "electron-builder --linux"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.134.0",
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "electron": "^44.7.2",
+    "electron-builder": "^26.15.3"
+  },
+  "productName": "Script to Video Studio",
+  "type": "module",
+  "build": {
+    "appId": "com.littlehopkids.scripttovideo",
+    "productName": "Script to Video Studio",
+    "files": [
+      "src/**",
+      "renderer/**",
+      "package.json"
+    ],
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.video"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "linux": {
+      "target": "AppImage"
+    }
+  },
+  "private": true
+}

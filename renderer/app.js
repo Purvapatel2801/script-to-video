@@ -1,0 +1,579 @@
+/* global studio */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+// Tiny element builder: h('div.card', {onclick}, child, 'text', ...)
+function kv(...items) { return h('div.kv', items.map((x) => (x instanceof Node ? x : h('span', String(x))))); }
+
+function h(tag, attrs, ...kids) {
+  const [name, ...classes] = tag.split('.');
+  const el = document.createElement(name || 'div');
+  if (classes.length) el.className = classes.join(' ');
+  if (attrs && (typeof attrs !== 'object' || attrs instanceof Node || Array.isArray(attrs))) { kids.unshift(attrs); attrs = null; }
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.classList.add(...String(v).split(/\s+/).filter(Boolean));
+    else if (k === 'value') el.value = v;
+    else if (k === 'checked') el.checked = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+
+let S = { project: null, settings: {}, status: {}, steps: [], hasApiKey: false, recent: [] };
+let current = 'folder';
+let pendingRender = false;
+
+const fileUrl = (p) => 'file://' + (p.startsWith('/') ? '' : '/') + encodeURI(p.replace(/\\/g, '/')).replace(/#/g, '%23');
+const call = async (ch, ...a) => { try { return await studio.call(ch, ...a); } catch (e) { toast(e.message); throw e; } };
+const P = () => S.project;
+const fmt = (sec) => (sec == null ? '—' : `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`);
+const busy = (key) => !!P()?.busy?.[key];
+
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.remove('hidden');
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => t.classList.add('hidden'), 7000);
+}
+
+async function refresh() {
+  S = await studio.call('app:state');
+  render();
+}
+
+function render() {
+  const ae = document.activeElement;
+  if (ae && $('#panel').contains(ae) && /INPUT|TEXTAREA|SELECT/.test(ae.tagName)) { pendingRender = true; renderChrome(); return; }
+  pendingRender = false;
+  renderChrome();
+  const scroll = $('#panel').scrollTop;
+  const nodes = (VIEWS[current] || VIEWS.folder)().flat(Infinity).filter((x) => x != null && x !== false && x !== '' && x !== 0);
+  $('#panel').replaceChildren(...nodes);
+  $('#panel').scrollTop = scroll;
+}
+document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender) render(); }, 50));
+
+function renderChrome() {
+  const p = P();
+  $('#episode').textContent = p ? `${p.name} — ${p.dir}` : 'No episode open';
+  for (const el of $$('.conn[data-key]')) {
+    const s = S.status?.[el.dataset.key] || {};
+    el.classList.toggle('connected', !!s.connected);
+    const b = $('.conn-btn', el);
+    if (!el.classList.contains('connecting')) {
+      b.textContent = s.connected ? 'Connected' : s.signedIn ? 'Reconnect' : 'Connect';
+      b.disabled = !!s.connected;
+    }
+  }
+  $('#qc-chip').classList.toggle('connected', !!S.hasApiKey);
+  $('#qc-chip').title = S.hasApiKey ? 'Anthropic API key set' : 'Add an Anthropic API key in Settings for AI QC';
+  const steps = p?.steps || { folder: 'ready' };
+  $('#stepper').replaceChildren(...S.steps.map((st, i) => h(`button.step.s-${steps[st.key] || 'blocked'}${current === st.key ? '.active' : ''}`,
+    { onclick: () => { current = st.key; render(); } },
+    h('span.n', steps[st.key] === 'done' ? '✓' : i + 1), h('span', st.title), h('span.st'))));
+  const b = Object.values(p?.busy || {});
+  $('#busy').textContent = b.length ? `⏳ ${b.slice(0, 3).join(' · ')}${b.length > 3 ? ` +${b.length - 3}` : ''}` : '';
+}
+
+const header = (title, lead) => [h('h1', title), lead && h('p.lead', lead)];
+const needProject = () => (!P() ? [h('div.empty', 'Create or open an episode folder first (step 1).')] : null);
+const needScenes = () => needProject() || (!P().scenesLoadedAt ? [h('div.empty', 'Load the scenes first (step 5).')] : null);
+const img = (file, alt = '') => h('img', { src: fileUrl(file), alt, onclick: () => lightbox(file) });
+const vid = (file) => h('video', { src: fileUrl(file), controls: true, loop: true, preload: 'metadata' });
+function lightbox(file) {
+  const lb = h('div.lightbox', { onclick: () => lb.remove() }, h('img', { src: fileUrl(file) }));
+  document.body.append(lb);
+}
+const statusLine = (job, what) => {
+  if (!job) return h('span.status', `No ${what} yet`);
+  if (job.status === 'running') return h('span.status.running', `Generating ${what}${job.attempt ? ` v${job.attempt}` : ''}${job.detail ? ` (${job.detail})` : ''}…`);
+  if (job.status === 'error' || job.status === 'interrupted') return h('span.status.error', job.error || job.status);
+  return h('span.status.done', `${what} v${job.attempt || 1} ready`);
+};
+const lintList = (items = []) => items.length ? h('ul.lint', items.map((l) => h(`li.${l.level}`, l.msg))) : h('div.small.ok', '✓ No problems found');
+const qcPill = (job) => {
+  if (!job) return null;
+  if (job.qcStatus === 'running') return h('span.pill.run', `QC… ${job.qcStep || ''}`);
+  if (job.qcStatus === 'error') return h('span.pill.err', 'QC error');
+  if (!job.qc) return h('span.pill', 'Not checked');
+  return h(`span.pill.${job.qc.pass ? 'ok' : 'err'}`, `${job.qc.pass ? 'QC pass' : 'QC fail'} · ${job.qc.score}`);
+};
+const issues = (qc) => qc?.issues?.length ? h('ul.issues', qc.issues.map((i) => h(`li.${i.severity}`, `[${i.severity}] ${i.frame ? `${i.frame} — ` : ''}${i.description}`))) : null;
+const sceneTitle = (s, right) => h('header', h('h3', h('span.num', `Scene ${s.number}`), ` — ${s.name}`), h('span.right.muted', right ?? `${s.timecode || ''} · ${s.duration ?? '?'}s`));
+const charName = (id) => P().characters.find((c) => c.id === id)?.name || id;
+
+// ---------------------------------------------------------------- views
+const VIEWS = {
+  folder() {
+    const p = P();
+    const name = h('input', { placeholder: 'Episode name, e.g. Ep70 Fruit Colors Song', value: '' });
+    return [
+      ...header('1 · Create the video folder', 'Every episode gets its own folder. All files, approvals and QC reports are saved there, so you can close the app and continue later.'),
+      h('div.box', h('div.row', name, h('button.primary', { onclick: async () => { await call('project:create', name.value.trim() || 'New Episode'); current = 'script'; refresh(); } }, 'Create folder…'),
+        h('span.muted', 'or'), h('button', { onclick: async () => { if (await call('project:open')) { refresh(); } } }, 'Open existing episode folder…'))),
+      S.recent?.length ? h('div.box', h('div.muted.small', 'Recent'), ...S.recent.map((d) => h('div', h('button.link', { onclick: async () => { await call('project:open', d); refresh(); } }, d)))) : null,
+      p && h('div.box', kv( 'Folder', h('span', p.dir, ' ', h('button.link', { onclick: () => call('open:path', p.dir) }, 'Open')),
+        'Subfolders', h('span.muted', 'script · audio · characters · images · clips · qc · overlays · final'))),
+    ];
+  },
+
+  script() {
+    const p = P();
+    if (!p) return needProject();
+    const sc = p.script;
+    const br = p.bridge;
+    const prev = p.claudeSource || {};
+    const url = h('input.wfull', { placeholder: 'https://claude.ai/code/artifact/…', value: br?.url || prev.url || '' });
+    const tab = h('input.wfull', { placeholder: 'Tab name, e.g. Episode 70 — Fruit Colors Song', value: br?.tab || prev.tab || '' });
+    const waiting = br?.status === 'waiting';
+    const src = sc?.source;
+    return [
+      ...header('2 · Load the script', 'Choose where the episode script comes from. Scenes, cast, style locks, lyric lines (Final Cut Timing table) and on-screen text are read from it.'),
+      h('div.options',
+        h('div.box.option',
+          h('h3', 'Option 1 · Markdown file'),
+          h('p.small.muted', 'A .md script saved on this computer.'),
+          h('button.primary', { disabled: waiting, onclick: async () => { if (await call('script:load')) current = 'song'; refresh(); } }, 'Choose .md file…')),
+        h('div.box.option',
+          h('h3', 'Option 2 · Claude doc link + tab name'),
+          h('label.small.muted', 'Claude doc link'), url,
+          h('label.small.muted', 'Tab name'), tab,
+          waiting
+            ? [h('div.bridge',
+                h('div.status.running', `Waiting for the export in ${br.dir}…`),
+                h('ol.small',
+                  h('li', 'The doc opened in your browser. Click the tab ', h('b', `“${br.tab}”`), '.'),
+                  h('li', 'Click the doc\'s name at the top → ', h('b', 'Export'), ' → ', h('b', 'Markdown'), '.'),
+                  h('li', 'Save it to your Downloads folder — the app loads it automatically.'))),
+              h('div.row', h('button', { onclick: () => call('script:claude:pick') }, 'Choose the downloaded file…'),
+                h('button.link', { onclick: () => call('script:claude:cancel') }, 'Cancel'))]
+            : h('div.row', h('button.primary', { onclick: () => call('script:claude', url.value, tab.value) }, prev.url ? 'Open doc & re-import' : 'Open doc & import')),
+          br?.status === 'timeout' && h('div.status.error', 'Stopped waiting after 15 minutes — click import again, or choose the downloaded file.'),
+          br?.status === 'error' && h('div.status.error', br.error))),
+      sc && h('div.box', kv(
+        'Source', src?.type === 'claude' ? h('span', 'Claude doc · tab ', h('b', `“${src.tab}”`), ' ', h('button.link', { onclick: () => call('script:claude', src.url, src.tab) }, 'Re-import')) : 'Markdown file',
+        'Title', sc.title, 'Saved as', sc.file,
+        'Scenes found', String(p.draftScenes.length),
+        'Cast', p.cast.map((c) => c.name).join(', ') || h('span.warn', 'No cast table found — add characters in step 7'),
+        'Lyric anchors', `${p.draftScenes.filter((s) => s.lyrics).length} of ${p.draftScenes.length} scenes`,
+        'Scene Style Lock', sc.sceneStyleLock || h('span.muted', 'not found'),
+        'Character Style Lock', sc.charStyleLock || h('span.muted', 'not found'),
+        'Shared negative', sc.sharedNegative || h('span.muted', 'not found'),
+        'Overlays from script', String(p.overlays.length))),
+    ];
+  },
+
+  song() {
+    const p = P();
+    if (!p) return needProject();
+    const s = p.song;
+    return [
+      ...header('3 · Upload the song (MP3)', 'The rendered song is copied into the audio folder and uploaded to Higgsfield storage so the cloud sandbox can measure it and use it in the final mix.'),
+      h('div.toolbar', h('button.primary', { disabled: !p.script || busy('song'), onclick: () => call('song:upload') }, s ? 'Replace song…' : 'Upload MP3…'),
+        busy('song') && h('span.status.running', 'Uploading…')),
+      s && h('div.box', kv( 'File', s.file, 'Status', s.url ? h('span.ok', 'Uploaded') : h('span.run', s.status || '…'),
+        'Duration', s.duration ? `${s.duration}s` : h('span.muted', 'measured in step 4')),
+      h('audio', { src: fileUrl(s.file), controls: true, class: 'wfull mt' })),
+    ];
+  },
+
+  timing() {
+    const p = P();
+    if (!p) return needProject();
+    const t = p.timing;
+    const props = t?.proposals || [];
+    const checks = new Map();
+    return [
+      ...header('4 · Verify song vs. script timings', 'The song is transcribed word by word in the Higgsfield sandbox. Each scene\'s lyric line is found in the real audio and its start/end compared with the script. Accepting a change also re-times the SHOT windows inside that scene\'s video prompt.'),
+      h('div.toolbar',
+        h('button.primary', { disabled: !p.song?.url || busy('timing'), onclick: () => call('timing:verify') }, t?.verifiedAt ? 'Re-run verification' : 'Verify timings'),
+        t?.status === 'running' && h('span.status.running', `Working: ${t.step}…`),
+        props.length && h('button', { onclick: () => { const ids = [...checks].filter(([, c]) => c.checked).map(([id]) => id); if (ids.length) call('timing:apply', ids); } }, 'Apply selected changes')),
+      t?.verifiedAt && h('div.box', kv(
+        'Song length', `${t.songDuration}s`, 'Script plans', `${t.scriptEnd}s`,
+        'Difference', h(Math.abs(t.songDuration - t.scriptEnd) > 1 ? 'span.warn' : 'span.ok', `${(t.songDuration - t.scriptEnd).toFixed(1)}s`),
+        'Words recognised', String(p.song.words ?? 0))),
+      props.length && h('div.box', h('table',
+        h('tr', h('th', ''), h('th', 'Scene'), h('th', 'Lyric anchor'), h('th', 'Script'), h('th', 'Song'), h('th', 'Δ start'), h('th', 'How'), h('th', '')),
+        props.map((x) => {
+          const cb = h('input', { type: 'checkbox', checked: x.changed && !x.applied && !x.dismissed, disabled: x.applied });
+          checks.set(x.id, cb);
+          const sc = p.draftScenes.find((d) => d.id === x.id);
+          const d = x.old ? x.new.start - x.old.start : null;
+          return h('tr',
+            h('td', cb), h('td', `${x.number}`), h('td.small', sc?.lyrics || h('span.muted', '—')),
+            h('td', x.old ? `${fmt(x.old.start)}–${fmt(x.old.end)} (${x.old.duration.toFixed(1)}s)` : '—'),
+            h('td', `${fmt(x.new.start)}–${fmt(x.new.end)} (${x.new.duration.toFixed(1)}s)`, x.tooLong ? h('div.err.small', '>15s — split scene') : null),
+            h('td', h(d == null ? 'span.muted' : Math.abs(d) > 0.3 ? 'span.warn' : 'span.ok', d == null ? '—' : `${d >= 0 ? '+' : ''}${d.toFixed(1)}s`)),
+            h('td.small.muted', `${x.method}${x.confidence < 1 ? ` (${Math.round(x.confidence * 100)}%)` : ''}`),
+            h('td', x.applied ? h('span.ok.small', 'applied') : x.dismissed ? h('span.muted.small', 'kept') : x.changed ? h('button.link', { onclick: () => call('timing:dismiss', x.id) }, 'Keep script') : h('span.ok.small', 'matches')));
+        }))),
+      t?.transcriptPreview?.length && h('details.box', h('summary', 'Transcript (first lines)'), h('div.small', t.transcriptPreview.map(([txt, a]) => h('div', h('span.muted', `${fmt(a)}  `), txt)))),
+    ];
+  },
+
+  scenes() {
+    const p = P();
+    if (!p) return needProject();
+    const list = p.scenesLoadedAt ? p.scenes : p.draftScenes;
+    return [
+      ...header('5 · Load scenes', 'Locks the scene list (with any timing fixes) for production. Re-loading keeps images and clips already made for unchanged scenes.'),
+      h('div.toolbar', h('button.primary', { disabled: !p.draftScenes.length, onclick: async () => { await call('scenes:load'); current = 'imagePrompts'; refresh(); } }, p.scenesLoadedAt ? 'Reload scenes' : 'Load scenes'),
+        p.timing?.proposals?.some((x) => x.changed && !x.applied && !x.dismissed) && h('span.warn', 'Some timing changes from step 4 are not applied yet.')),
+      h('div.box', h('table', h('tr', h('th', '#'), h('th', 'Scene'), h('th', 'Time'), h('th', 'Clip'), h('th', 'Characters'), h('th', 'Lyrics')),
+        list.map((s) => h('tr', h('td', s.number), h('td', s.name), h('td', s.timecode || '—'), h('td', `${s.duration ?? '?'}s`),
+          h('td', (s.characters || []).map(charName).join(', ') || h('span.muted', '—')), h('td.small', s.lyrics || h('span.muted', '—')))))),
+    ];
+  },
+
+  imagePrompts() {
+    const p = P();
+    return needScenes() || [
+      ...header('6 · Scan image prompts', 'Checks every Image Prompt against the channel rules: style lock, 16:9 framing, camera framing, text-risk props, closed mouths and toddler safety. Edit prompts right here.'),
+      h('div.toolbar', h('button.primary', { onclick: () => call('scan:images') }, p.imageScanAt ? 'Re-scan' : 'Scan image prompts')),
+      h('div.grid', p.scenes.map((s) => h(`div.card${s.lint?.image?.some((l) => l.level === 'error') ? '.failed' : ''}`,
+        sceneTitle(s, (s.characters || []).map(charName).join(', ')),
+        h('textarea', { value: s.imagePrompt, onchange: (e) => call('scene:update', s.id, { imagePrompt: e.target.value }) }),
+        p.imageScanAt ? lintList(s.lint?.image) : h('div.small.muted', 'Not scanned yet')))),
+    ];
+  },
+
+  characters() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    const add = h('input', { placeholder: 'Character name' });
+    return [
+      ...header('7 · Character sheets & Kling elements', 'Scan the characters folder and your Kling element library, or generate a reference sheet on Higgsfield (model and size from Settings → Images). Approved sheets are used as image references for scene images, and saved as Kling elements for the video clips.'),
+      h('div.toolbar',
+        h('button.primary', { disabled: busy('characters:scan'), onclick: () => call('chars:scan') }, busy('characters:scan') ? 'Scanning…' : 'Scan folder + Kling elements'),
+        h('button', { onclick: () => call('chars:folder') }, 'Open characters folder'),
+        add, h('button', { onclick: () => add.value.trim() && call('char:add', add.value.trim()) }, 'Add character')),
+      h('p.small.muted', 'Tip: put existing sheets in the characters folder named after the character (e.g. Milo_front.png, Milo_face.png) and click Scan.'),
+      h('div.grid', p.characters.map((c) => {
+        const running = busy(`char:${c.id}`);
+        return h(`div.card${c.approved ? '.approved' : ''}`,
+          h('header', h('h3', c.name), h('span.right', c.elementId ? h('span.pill.ok', `element ${c.elementId}`) : h('span.pill', 'no element'))),
+          h('div.row', h('select', { onchange: (e) => call('char:update', c.id, { kind: e.target.value }) },
+            ['Characters', 'Animals', 'Items', 'Costumes', 'Scenes', 'Others'].map((k) => h('option', { selected: c.kind === k }, k)))),
+          h('textarea', { placeholder: 'Description used for the sheet prompt (from the script\'s CHARACTER REFERENCE SHEET block)', value: c.description, class: 'short', onchange: (e) => call('char:update', c.id, { description: e.target.value }) }),
+          c.sheet?.files?.length ? h('div.thumbs', c.sheet.files.map((f) => h('img', { src: fileUrl(f), onclick: () => lightbox(f) }))) : h('div.media', running ? 'Generating sheet…' : 'No sheet yet'),
+          c.sheet?.status === 'error' && h('div.status.error', c.sheet.error),
+          h('div.row',
+            h('button', { disabled: running, onclick: () => (c.sheet?.files?.length && !confirm('Generate a new sheet? This uses Kling credits and replaces the current design.')) || call('char:sheet', c.id) }, running ? 'Working…' : c.sheet ? 'Regenerate sheet' : 'Generate sheet'),
+            h(c.approved ? 'button.good' : 'button', { disabled: !c.sheet?.files?.length, onclick: () => call('char:approve', c.id, !c.approved) }, c.approved ? 'Approved ✓' : 'Approve sheet'),
+            h('button.primary', { disabled: !c.approved || running, onclick: () => call('char:element', c.id) }, c.elementId ? 'Re-create element' : 'Save as Kling element')),
+          h('div.row.small', 'Element ID', h('input', { value: c.elementId || '', placeholder: 'paste an existing id', class: 'w150', onchange: (e) => call('char:update', c.id, { elementId: e.target.value.trim() || null }) })));
+      })),
+      h('h3', 'Element bindings per scene'),
+      h('div.box', h('table', h('tr', h('th', 'Scene'), h('th', 'Characters'), h('th', 'Bound element IDs')),
+        p.scenes.map((s) => h('tr', h('td', `${s.number} — ${s.name}`), h('td', (s.characters || []).map(charName).join(', ') || '—'),
+          h('td', (s.elements || []).map((e) => `${e.name}: ${e.id}`).join(', ') || h('span.muted', '—')))))),
+    ];
+  },
+
+  images() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    const missing = p.scenes.filter((s) => s.image?.status !== 'done' && s.image?.status !== 'running');
+    const first = p.scenes[0];
+    return [
+      ...header('8 · Generate scene images', `${['Higgsfield', S.settings.imageModel, S.settings.imageModel === 'gpt_image_2_5' ? S.settings.imageVariant : null, S.settings.imageAspect, S.settings.imageResolution].filter(Boolean).join(' · ')} makes each keyframe, with the scene\'s approved character sheets as image references. With auto-QC on, every image is checked by Claude and regenerated with a corrected prompt if it fails.`),
+      h('div.toolbar',
+        h('button.primary', { disabled: !first || busy(`image:${first?.id}`), onclick: () => call('image:generate', first.id) }, `Generate Scene ${first?.number} first`),
+        h('button', { disabled: !missing.length, onclick: () => {
+          if (!first?.imageApproved && !confirm(`Scene ${first?.number} isn't approved yet — the rule is to lock its look first. Generate all anyway?`)) return;
+          if (confirm(`Generate ${missing.length} image(s) on Kling? This uses credits.`)) call('images:generate', missing.map((s) => s.id));
+        } }, `Generate all missing (${missing.length})`)),
+      h('div.grid', p.scenes.map((s) => h(`div.card${s.imageApproved ? '.approved' : ''}`,
+        sceneTitle(s, qcPill(s.image)),
+        h('div.media', s.image?.status === 'done' ? img(s.image.file) : statusLine(s.image, 'image')),
+        h('details', h('summary', 'Prompt & reference'),
+          h('textarea', { value: s.imagePrompt, onchange: (e) => call('scene:update', s.id, { imagePrompt: e.target.value }) }),
+          h('div.row.small', 'Set reference image', h('select', { onchange: (e) => call('scene:update', s.id, { refSceneId: e.target.value || null }) },
+            h('option', { value: '' }, 'None (character sheet)'), p.scenes.filter((o) => o.id !== s.id && o.image?.file).map((o) => h('option', { value: o.id, selected: s.refSceneId === o.id }, `Scene ${o.number}`)))),
+          h('div.small.muted', `Elements: ${(s.elements || []).map((e) => `${e.name} (${e.id})`).join(', ') || 'none'}`)),
+        h('div.row', h('button', { disabled: busy(`image:${s.id}`), onclick: () => (s.image?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('image:generate', s.id) }, s.image?.status === 'done' ? 'Regenerate' : 'Generate'),
+          statusLine(s.image, 'image'))))),
+    ];
+  },
+
+  imageQc() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    const done = p.scenes.filter((s) => s.image?.status === 'done');
+    const failing = done.filter((s) => s.image.qc && !s.image.qc.pass);
+    return [
+      ...header('9 · Image QC', 'Claude compares each image with its Image Prompt and the character reference sheets: character match, extra/missing subjects, text, anatomy, framing, props, closed mouths, style and safety.'),
+      !S.hasApiKey && h('div.box.warn', 'Add your Anthropic API key in Settings to run AI QC.'),
+      h('div.toolbar',
+        h('button.primary', { disabled: !done.length || !S.hasApiKey, onclick: () => call('images:qc', done.filter((s) => !s.image.qc).map((s) => s.id), false) }, 'QC unchecked images'),
+        h('button', { disabled: !failing.length, onclick: () => confirm(`Regenerate ${failing.length} failing image(s) with corrected prompts?`) && call('images:qc', failing.map((s) => s.id), true) }, `Auto-fix failing (${failing.length})`)),
+      h('div.grid', done.map((s) => h(`div.card${s.image.qc ? (s.image.qc.pass ? '.approved' : '.failed') : ''}`,
+        sceneTitle(s, qcPill(s.image)),
+        h('div.media', img(s.image.file)),
+        s.image.qc && h('div.small', s.image.qc.summary), issues(s.image.qc),
+        s.image.qcError && h('div.status.error', s.image.qcError),
+        s.image.qc?.fix_prompt && h('details', h('summary', 'Suggested corrected prompt'), h('div.small', s.image.qc.fix_prompt)),
+        h('div.row', h('button', { disabled: s.image.qcStatus === 'running', onclick: () => call('image:qc', s.id, false) }, 'Run QC'),
+          s.image.qc && !s.image.qc.pass && h('button.primary', { onclick: () => call('image:qc', s.id, true) }, 'Regenerate with fix'))))),
+    ];
+  },
+
+  imageApproval() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    return [
+      ...header('10 · Review & approve images', 'Human sign-off. Only approved images are animated. Pick an earlier version, or edit the prompt and regenerate.'),
+      h('div.grid', p.scenes.map((s) => h(`div.card${s.imageApproved ? '.approved' : ''}`,
+        sceneTitle(s, qcPill(s.image)),
+        h('div.media', s.image?.status === 'done' ? img(s.image.file) : statusLine(s.image, 'image')),
+        s.imageAttempts?.length > 1 && h('div.thumbs', s.imageAttempts.map((a) => h(`img${a.n === s.image?.attempt ? '.cur' : ''}`, { src: fileUrl(a.file), title: `v${a.n}`, onclick: () => call('image:attempt', s.id, a.n) }))),
+        s.image?.qc && !s.image.qc.pass && issues(s.image.qc),
+        h('details', h('summary', 'Edit prompt'), h('textarea', { value: s.imagePrompt, onchange: (e) => call('scene:update', s.id, { imagePrompt: e.target.value }) }),
+          h('button', { onclick: () => confirm('Regenerate with this prompt? Uses credits.') && call('image:generate', s.id) }, 'Regenerate')),
+        h('div.row',
+          h(s.imageApproved ? 'button.good' : 'button.primary', { disabled: s.image?.status !== 'done', onclick: () => call('image:approve', s.id, !s.imageApproved) }, s.imageApproved ? 'Approved ✓ (click to undo)' : 'Approve'),
+          s.image?.qc && !s.image.qc.pass && !s.imageApproved && h('span.small.warn', 'QC flagged issues — approving overrides QC'))))),
+    ];
+  },
+
+  videoPrompts() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    return [
+      ...header('11 · Scan video prompts', 'Checks each Video Prompt scene by scene: Subject line, SHOT beats for the multi-shot camera, camera variety between consecutive scenes, 3–15s duration, SHOT windows inside the clip, no lip sync, and element bindings.'),
+      h('div.toolbar', h('button.primary', { onclick: () => call('scan:videos') }, p.videoScanAt ? 'Re-scan' : 'Scan video prompts')),
+      h('div.grid', p.scenes.map((s) => h(`div.card${s.lint?.video?.some((l) => l.level === 'error') ? '.failed' : ''}`,
+        sceneTitle(s),
+        h('textarea', { value: s.videoPrompt, onchange: (e) => call('scene:update', s.id, { videoPrompt: e.target.value }) }),
+        h('div.row.small', 'Clip length', h('input', { type: 'number', min: 3, max: 15, value: s.duration ?? '', class: 'w70', onchange: (e) => call('scene:update', s.id, { duration: Number(e.target.value) || null }) }), 's'),
+        p.videoScanAt ? lintList(s.lint?.video) : h('div.small.muted', 'Not scanned yet')))),
+    ];
+  },
+
+  clips() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    const ready = p.scenes.filter((s) => s.imageApproved && s.clip?.status !== 'done' && s.clip?.status !== 'running');
+    return [
+      ...header('12 · Generate clips', `Kling ${S.settings.clipModel} at ${S.settings.clipResolution}${S.settings.multiShot ? ' with multi-shot camera' : ''}: the approved image is the first frame, character elements are bound, SHOT beats drive the cuts.`),
+      h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) on Kling? This uses credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`)),
+      h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,
+        sceneTitle(s, qcPill(s.clip)),
+        h('div.media', s.clip?.status === 'done' ? vid(s.clip.file) : s.image?.file ? img(s.image.file) : 'No image'),
+        h('div.row', h('button', { disabled: !s.imageApproved || busy(`clip:${s.id}`), onclick: () => (s.clip?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('clip:generate', s.id) }, s.clip?.status === 'done' ? 'Regenerate' : 'Generate clip'),
+          !s.imageApproved ? h('span.small.warn', 'Image not approved') : statusLine(s.clip, 'clip'))))),
+    ];
+  },
+
+  clipQc() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    const done = p.scenes.filter((s) => s.clip?.status === 'done');
+    const failing = done.filter((s) => s.clip.qc && !s.clip.qc.pass);
+    return [
+      ...header('13 · Clip QC — frame by frame', 'Each clip is uploaded to the Higgsfield sandbox. Every frame is scanned for black, frozen and cut frames, and 48 timestamped frames are reviewed by Claude for character drift, morphing, extra limbs, lip movement, text and missing SHOT beats.'),
+      !S.hasApiKey && h('div.box.warn', 'Add your Anthropic API key in Settings to run AI QC.'),
+      h('div.toolbar',
+        h('button.primary', { disabled: !done.length || !S.hasApiKey, onclick: () => call('clips:qc', done.filter((s) => !s.clip.qc).map((s) => s.id), false) }, 'QC unchecked clips'),
+        h('button', { disabled: !failing.length, onclick: () => confirm(`Regenerate ${failing.length} failing clip(s)?`) && call('clips:qc', failing.map((s) => s.id), true) }, `Auto-fix failing (${failing.length})`)),
+      h('div.grid', done.map((s) => h(`div.card${s.clip.qc ? (s.clip.qc.pass ? '.approved' : '.failed') : ''}`,
+        sceneTitle(s, qcPill(s.clip)),
+        h('div.media', vid(s.clip.file)),
+        s.clip.qc && h('div.small', s.clip.qc.summary),
+        s.clip.qc?.tech && h('div.small.muted', `${s.clip.qc.tech.width}×${s.clip.qc.tech.height} · ${s.clip.qc.tech.fps}fps · ${s.clip.qc.tech.frames} frames · ${s.clip.qc.tech.duration}s · cuts at ${s.clip.qc.tech.cuts.join(', ') || 'none'}`),
+        issues(s.clip.qc), s.clip.qcError && h('div.status.error', s.clip.qcError),
+        s.clip.qc?.sheets?.length && h('details', h('summary', `Frame sheets (${s.clip.qc.sheets.length})`), h('div.sheets', s.clip.qc.sheets.map((f) => img(f)))),
+        h('div.row', h('button', { disabled: s.clip.qcStatus === 'running', onclick: () => call('clip:qc', s.id, false) }, 'Run QC'),
+          s.clip.qc && !s.clip.qc.pass && h('button.primary', { onclick: () => call('clip:qc', s.id, true) }, 'Regenerate with fix'))))),
+    ];
+  },
+
+  clipApproval() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    return [
+      ...header('14 · Approve clips', 'Watch every clip. Only approved clips go into the final video.'),
+      h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,
+        sceneTitle(s, qcPill(s.clip)),
+        h('div.media', s.clip?.status === 'done' ? vid(s.clip.file) : statusLine(s.clip, 'clip')),
+        s.clipAttempts?.length > 1 && h('div.row.small', 'Version', s.clipAttempts.map((a) => h(a.n === s.clip?.attempt ? 'button.good' : 'button', { onclick: () => call('clip:attempt', s.id, a.n) }, `v${a.n}`))),
+        s.clip?.qc && !s.clip.qc.pass && issues(s.clip.qc),
+        h('div.row', h(s.clipApproved ? 'button.good' : 'button.primary', { disabled: s.clip?.status !== 'done', onclick: () => call('clip:approve', s.id, !s.clipApproved) }, s.clipApproved ? 'Approved ✓ (click to undo)' : 'Approve clip'),
+          s.clip?.qc && !s.clip.qc.pass && !s.clipApproved && h('span.small.warn', 'QC flagged issues — approving overrides QC'))))),
+    ];
+  },
+
+  preview() {
+    const p = P();
+    if (needProject()) return needProject();
+    const f = p.final;
+    if (f?.status !== 'done' || !f.file) return [...header('16 · Preview & download MP4'), h('div.empty', 'Render the final video in step 15 first.')];
+    const mb = (b) => `${(b / 1048576).toFixed(1)} MB`;
+    const failed = (f.checks || []).filter((c) => !c.pass);
+    const player = h('video.final-player', { src: fileUrl(f.file), controls: true, preload: 'metadata' });
+    return [
+      ...header('16 · Preview final video & download MP4', 'Watch the finished episode end to end, then save the MP4 wherever you want it.'),
+      h('div.preview',
+        h('div.player-wrap', player,
+          h('div.row.mt',
+            h('button.primary', { onclick: async () => { const d = await call('final:download'); if (d) refresh(); } }, '⬇ Download MP4…'),
+            h('button', { onclick: () => call('open:show', f.file) }, 'Show in episode folder'),
+            h('button', { onclick: () => { player.currentTime = 0; player.play(); } }, '↺ Play from start'),
+            h('span.small.muted', 'Jump to scene:'),
+            ...p.scenes.map((s) => { const r = /^(\d+):(\d+(?:\.\d+)?)/.exec(s.timecode || ''); const t = r ? +r[1] * 60 + +r[2] : null;
+              return t == null ? null : h('button.link', { title: s.name, onclick: () => { player.currentTime = t; player.play(); } }, s.number); }))),
+        h('div.box.preview-info',
+          h('h3', f.allPassed ? h('span.ok', '✓ Passed all QC checks') : h('span.err', `✗ ${failed.length || 'Some'} QC check(s) failed`)),
+          kv('File', f.file.split(/[\\/]/).pop(),
+            'Length', f.duration ? `${f.duration}s` : '—',
+            'Resolution', `${S.settings.finalWidth || 1920}×${S.settings.finalHeight || 1080}`,
+            'Loudness', f.lufs != null ? `${f.lufs} LUFS · peak ${f.truePeak} dBTP` : '—',
+            'Rendered', new Date(f.at).toLocaleString()),
+          failed.length ? h('ul.issues', failed.map((c) => h('li.major', `${c.name} — ${c.detail}`))) : null,
+          f.visual && h('div.small', h(`span.pill.${f.visual.pass ? 'ok' : 'err'}`, `AI review ${f.visual.pass ? 'pass' : 'fail'} · ${f.visual.score}`), ' ', f.visual.summary),
+          !f.allPassed && h('div.small.warn', 'You can still download it, or fix the issues and re-render in step 15.'),
+          f.downloads?.length ? [h('h4.muted', 'Downloaded to'), ...f.downloads.slice().reverse().map((d) => h('div.small', h('button.link', { onclick: () => call('open:show', d.path) }, d.path), h('span.muted', ` · ${mb(d.bytes)} · ${new Date(d.at).toLocaleString()}`)))] : null)),
+    ];
+  },
+
+  final() {
+    const p = P();
+    if (needScenes()) return needScenes();
+    const f = p.final;
+    const unapproved = p.scenes.filter((s) => !s.clipApproved);
+    const ov = p.overlays.map((o) => ({ ...o }));
+    const save = () => call('overlays:set', ov);
+    const field = (o, k, attrs = {}) => h('input', { value: o[k] ?? '', ...attrs, onchange: (e) => { o[k] = attrs.type === 'number' ? Number(e.target.value) : e.target.value; save(); } });
+    const posSel = (o) => h('select', { onchange: (e) => { o.position = e.target.value; save(); } },
+      (o.type === 'image' ? ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top', 'bottom', 'center', 'lower-third'] : ['top', 'center', 'bottom', 'lower-third'])
+        .map((x) => h('option', { selected: o.position === x }, x)));
+    return [
+      ...header('15 · Club song + clips + overlays → final MP4', `Rendered in the Higgsfield sandbox: clips are cut to the verified scene timings, scaled to ${S.settings.finalWidth}×${S.settings.finalHeight}, overlays are burned in, the song is mastered to ${S.settings.lufs} LUFS / ${S.settings.truePeak} dBTP, then the final file is QC'd (duration, resolution, loudness, true peak, black frames, plus an AI review of the whole episode).`),
+      h('h3', 'Overlays'),
+      h('div.box', h('table', h('tr', h('th', 'Type'), h('th', 'Text / file'), h('th', 'Start (s)'), h('th', 'End (s)'), h('th', 'Position'), h('th', 'Size'), h('th', '')),
+        ov.map((o, i) => h('tr', h('td', o.type),
+          h('td', o.type === 'image' ? h('span.small', o.file.split(/[\\/]/).pop()) : field(o, 'text', { class: 'wfull' })),
+          h('td', field(o, 'start', { type: 'number', step: 0.1, class: 'w80' })), h('td', field(o, 'end', { type: 'number', step: 0.1, class: 'w80' })),
+          h('td', posSel(o)), h('td', field(o, 'size', { type: 'number', step: 0.01, class: 'w70', placeholder: o.type === 'image' ? '0.12' : '0.075' })),
+          h('td', h('button.link', { onclick: () => { ov.splice(i, 1); save(); } }, 'Remove'))))),
+        h('div.row', { class: 'mt' },
+          h('button', { onclick: () => { ov.push({ type: 'text', text: 'New caption', start: 0, end: 3, position: 'bottom' }); save(); } }, '+ Text overlay'),
+          h('button', { onclick: () => call('overlay:image') }, '+ Logo / image overlay'))),
+      h('div.toolbar',
+        h('button.primary', { disabled: busy('final') || !p.song?.url, onclick: () => call('final:assemble', false) }, f?.status === 'done' ? 'Re-render final video' : 'Render final video'),
+        unapproved.length ? h('span.warn', `Not approved: scenes ${unapproved.map((s) => s.number).join(', ')}`) : null,
+        unapproved.length ? h('button.bad', { onclick: () => confirm('Render with unapproved clips? Scenes without a clip are skipped.') && call('final:assemble', true) }, 'Render anyway') : null,
+        f?.status === 'running' && h('span.status.running', `Working: ${f.step}…`),
+        f?.status === 'error' && h('span.status.error', f.error)),
+      f?.status === 'done' && h('div.box',
+        h('h3', f.allPassed ? h('span.ok', '✓ Final video passed all QC checks') : h('span.err', '✗ Some QC checks failed')),
+        h('table', f.checks.map((c) => h('tr', h('td', c.pass ? h('span.ok', '✓') : h('span.err', '✗')), h('td', c.name), h('td.muted', c.detail)))),
+        f.visual && [h('div', { class: 'mt' }, h(`span.pill.${f.visual.pass ? 'ok' : 'err'}`, `AI review ${f.visual.pass ? 'pass' : 'fail'} · ${f.visual.score}`), ' ', f.visual.summary), issues(f.visual)],
+        h('div.media', { class: 'mt' }, vid(f.file)),
+        h('div.row', { class: 'mt' }, h('button.primary', { onclick: () => { current = 'preview'; render(); } }, 'Next: Preview & download →'), h('button', { onclick: () => call('open:show', f.file) }, 'Show in folder'), h('span.small.muted', f.file))),
+    ];
+  },
+};
+
+// ---------------------------------------------------------------- chrome wiring
+$$('.conn-btn').forEach((btn) => btn.addEventListener('click', async () => {
+  const el = btn.closest('.conn');
+  el.classList.add('connecting');
+  btn.textContent = 'Waiting for browser…';
+  btn.disabled = true;
+  try { S.status = await call('mcp:connect', el.dataset.key); } catch {}
+  el.classList.remove('connecting');
+  renderChrome();
+}));
+
+$('#btn-credits').addEventListener('click', async () => {
+  const c = await call('mcp:credits');
+  const lines = [];
+  if (c.higgsfield) lines.push(`Higgsfield: ${c.higgsfield.credits ?? c.higgsfield.error} credits`);
+  if (c.kling) lines.push(`Kling: ${c.kling.availableRemainCredits ?? c.kling.error} credits`);
+  alert(lines.join('\n') || 'Connect a service first.');
+});
+
+const form = $('.settings-form');
+$('#btn-settings').addEventListener('click', async () => {
+  await refresh();
+  const s = S.settings;
+  const f = form.elements;
+  for (const k of ['imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
+  for (const k of ['autoQc', 'multiShot', 'clipAudio']) f[k].checked = !!s[k];
+  f.finalRes.value = `${s.finalWidth}x${s.finalHeight}`;
+  f.apiKey.value = '';
+  f.apiKey.placeholder = S.hasApiKey ? '•••••••• saved (type to replace)' : 'sk-ant-…';
+  f['url-higgsfield'].value = S.status.higgsfield?.url || '';
+  f['url-kling'].value = S.status.kling?.url || '';
+  syncImageFields();
+  $('#settings').showModal();
+});
+// Only gpt_image_2_5 has variants; seedream_v4_5 has no resolution choice.
+function syncImageFields() {
+  const f = form.elements;
+  f.imageVariant.disabled = f.imageModel.value !== 'gpt_image_2_5';
+  f.imageResolution.disabled = f.imageModel.value === 'seedream_v4_5';
+  f.imageQuality.disabled = f.imageModel.value === 'seedream_v5_pro';
+}
+form.elements.imageModel.addEventListener('change', syncImageFields);
+$('#image-defaults').addEventListener('click', () => {
+  const f = form.elements;
+  Object.assign(f.imageModel, { value: 'gpt_image_2_5' }); f.imageVariant.value = 'sunburst'; f.imageAspect.value = '16:9';
+  f.imageResolution.value = '2k'; f.imageQuality.value = 'high';
+  syncImageFields();
+});
+
+$('#settings').addEventListener('close', async () => {
+  if ($('#settings').returnValue !== 'save') return;
+  const f = form.elements;
+  const [fw, fh] = f.finalRes.value.split('x').map(Number);
+  await call('settings:save', {
+    qcModel: f.qcModel.value.trim(), qcEffort: f.qcEffort.value, qcMaxRetries: Number(f.qcMaxRetries.value) || 0, autoQc: f.autoQc.checked,
+    imageModel: f.imageModel.value, imageVariant: f.imageVariant.value, imageAspect: f.imageAspect.value,
+    imageResolution: f.imageResolution.value, imageQuality: f.imageQuality.value,
+    clipModel: f.clipModel.value,
+    clipResolution: f.clipResolution.value, multiShot: f.multiShot.checked, clipAudio: f.clipAudio.checked,
+    batchConcurrency: Number(f.batchConcurrency.value) || 2, whisperModel: f.whisperModel.value,
+    finalWidth: fw, finalHeight: fh, lufs: Number(f.lufs.value), truePeak: Number(f.truePeak.value),
+  });
+  if (f.apiKey.value.trim()) await call('apikey:save', f.apiKey.value.trim());
+  const urls = { higgsfield: f['url-higgsfield'].value.trim(), kling: f['url-kling'].value.trim() };
+  if (urls.higgsfield !== S.status.higgsfield?.url || urls.kling !== S.status.kling?.url) await call('servers:save', urls);
+  refresh();
+});
+$$('[data-signout]').forEach((b) => b.addEventListener('click', async () => {
+  if (!confirm(`Sign out of ${b.dataset.signout}?`)) return;
+  S.status = await call('mcp:signout', b.dataset.signout);
+  renderChrome();
+}));
+
+$('#btn-log').addEventListener('click', () => {
+  const log = $('#log');
+  log.classList.toggle('hidden');
+  $('#btn-log').textContent = log.classList.contains('hidden') ? 'Activity log ▴' : 'Activity log ▾';
+  log.scrollTop = log.scrollHeight;
+});
+
+studio.on('project:changed', (p) => { S.project = p; render(); });
+studio.on('status', (s) => { S.status = s; renderChrome(); });
+studio.on('toast', toast);
+studio.on('log', (line) => {
+  const log = $('#log');
+  log.textContent += line + '\n';
+  if (log.textContent.length > 300_000) log.textContent = log.textContent.slice(-200_000);
+  log.scrollTop = log.scrollHeight;
+  $('#log-last').textContent = line;
+});
+
+refresh().then(() => {
+  // Jump to the first step that still needs work.
+  const st = S.project?.steps;
+  if (st) current = S.steps.find((x) => st[x.key] !== 'done')?.key || 'final';
+  render();
+});

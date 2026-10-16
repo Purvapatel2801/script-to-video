@@ -1,0 +1,366 @@
+// Parses a video-script .md file into scenes with image + video prompts.
+//
+// Primary format (Little Hop Kids template):
+//   ### Scene 3 — Kitchen splash — 0:21–0:29 (8s)
+//   **Image Prompt:**
+//   "..."
+//   **Video Prompt:**
+//   - Subject: ...
+//   - SHOT 1 (0–3s): ...
+//   - Scene negative: ...
+//   - Duration: 8s.
+//
+// Also tolerates looser scripts: "## Scene 1: Title", "Image prompt: ..." on one line, etc.
+
+const SCENE_HEADING = /^#{1,6}\s*(?:\*\*)?\s*Scene\s+(\d+[a-z]?)\b\s*(?:[—–:\-.|]\s*)?(.*?)(?:\*\*)?\s*$/i;
+const ANY_HEADING = /^#{1,6}\s+/;
+const IMAGE_LABEL = /^\s*(?:[-*]\s*)?(?:\*\*|__)?\s*(?:Image|Still|Keyframe|Seedream)\s+Prompt\s*:?\s*(?:\*\*|__)?\s*:?\s*(.*)$/i;
+const VIDEO_LABEL = /^\s*(?:[-*]\s*)?(?:\*\*|__)?\s*(?:Video|Kling|Motion|Animation)\s+Prompt\s*:?\s*(?:\*\*|__)?\s*:?\s*(.*)$/i;
+const OTHER_BOLD_LABEL = /^\s*(?:\*\*|__)[^*_]+:\s*(?:\*\*|__)/;
+const SHARED_NEG = /negative\s+prompt/i;
+
+// Undo Markdown escaping added by exporters (Claude Docs writes \[ \] \* &#91; etc.).
+export function unescapeMarkdown(md) {
+  return md.replace(/\r\n?/g, '\n')
+    .replace(/&#91;/g, '[').replace(/&#93;/g, ']').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\\([\[\]*_#`~\-.!()+{}|>&])/g, '$1');
+}
+
+export function parseScript(markdown) {
+  const text = unescapeMarkdown(markdown);
+  const lines = text.split('\n');
+
+  const title = (lines.find((l) => /^#\s+/.test(l)) || '').replace(/^#\s+/, '').trim()
+    || (text.match(/^Title\/Episode:\s*(.+)$/m) || [])[1]?.trim()
+    || 'Untitled script';
+
+  const sharedNegative = findSharedNegative(lines);
+
+  // Split into scene blocks.
+  const scenes = [];
+  let current = null;
+  let inFence = false;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) inFence = !inFence;
+    const m = !inFence && line.match(SCENE_HEADING);
+    if (m) {
+      current = { number: m[1], heading: m[2].trim(), body: [] };
+      scenes.push(current);
+      continue;
+    }
+    if (current && !inFence && ANY_HEADING.test(line) && headingLevel(line) <= 2 && !SCENE_HEADING.test(line)) {
+      // A top-level section after the scenes ends the last scene.
+      current = null;
+      continue;
+    }
+    if (current) current.body.push(line);
+  }
+
+  return {
+    title,
+    sharedNegative,
+    scenes: scenes
+      .map((s, i) => buildScene(s, i))
+      .filter((s) => s.imagePrompt || s.videoPrompt),
+  };
+}
+
+function headingLevel(line) {
+  return (line.match(/^(#+)/) || ['', ''])[1].length;
+}
+
+function findSharedNegative(lines) {
+  // Preferred: a "Shared … negative prompt" label followed directly by a fenced block.
+  for (let i = 0; i < lines.length; i++) {
+    if (!/shared[^\n]*negative\s+prompt/i.test(lines[i]) || /^#/.test(lines[i])) continue;
+    let j = i + 1;
+    while (j < lines.length && !lines[j].trim()) j++;
+    if (/^\s*```/.test(lines[j] || '')) {
+      const out = [];
+      for (let k = j + 1; k < lines.length && !/^\s*```/.test(lines[k]); k++) out.push(lines[k]);
+      if (out.join('').trim()) return clean(out.join(' '));
+    }
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (!SHARED_NEG.test(lines[i]) || SCENE_HEADING.test(lines[i])) continue;
+    if (/scene negative/i.test(lines[i])) continue;
+    // Same-line value: "Shared negative prompt: a, b, c"
+    const inline = lines[i].split(/negative\s+prompt[^:]*:/i)[1];
+    if (inline && inline.replace(/[*_`)\s]/g, '').length > 10) return clean(inline);
+    // Otherwise the next fenced block within a few lines.
+    for (let j = i + 1; j < Math.min(lines.length, i + 6); j++) {
+      if (/^\s*```/.test(lines[j])) {
+        const out = [];
+        for (let k = j + 1; k < lines.length && !/^\s*```/.test(lines[k]); k++) out.push(lines[k]);
+        return clean(out.join(' '));
+      }
+    }
+  }
+  return '';
+}
+
+function buildScene(raw, index) {
+  const { number, heading, body } = raw;
+
+  let mode = null;
+  const image = [];
+  const video = [];
+  const lyrics = [];
+  for (const line of body) {
+    const ly = line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?Lyrics?(?: line\(s\))?\s*:?(?:\*\*)?\s*:?\s*(.+)$/i);
+    if (ly) { lyrics.push(ly[1].replace(/^["“]|["”]$/g, '').trim()); continue; }
+    const im = line.match(IMAGE_LABEL);
+    const vm = line.match(VIDEO_LABEL);
+    if (im) { mode = 'image'; if (im[1]) image.push(im[1]); continue; }
+    if (vm) { mode = 'video'; if (vm[1]) video.push(vm[1]); continue; }
+    if (/^\s*(---|\*\*\*)\s*$/.test(line)) { mode = null; continue; }
+    if (mode === 'image' && OTHER_BOLD_LABEL.test(line)) { mode = null; continue; }
+    if (mode === 'image') image.push(line);
+    else if (mode === 'video') video.push(line);
+  }
+
+  const imagePrompt = clean(stripQuotes(image.filter((l) => !/^\s*```/.test(l)).join('\n').trim()));
+
+  // Video prompt: keep one bullet per line, pull out scene negative + duration.
+  let sceneNegative = '';
+  let durationFromBody = null;
+  const videoLines = [];
+  for (let line of video.join('\n').split('\n')) {
+    line = line.replace(/^\s*[-*]\s+/, '').replace(/\*\*/g, '').trim();
+    if (!line || /^```/.test(line)) continue;
+    const neg = line.match(/^Scene negative[^:]*:\s*(.*)$/i);
+    if (neg) { sceneNegative = clean(neg[1]); continue; }
+    const dur = line.match(/^Duration\s*:\s*(\d+(?:\.\d+)?)\s*s/i);
+    if (dur) { durationFromBody = parseFloat(dur[1]); continue; }
+    videoLines.push(line);
+  }
+
+  const durMatch = heading.match(/\((\d+(?:\.\d+)?)\s*s(?:ec(?:onds)?)?\)/i);
+  const timeMatch = heading.match(/(\d+:\d{2}(?:\.\d+)?)\s*[–—-]\s*(\d+:\d{2}(?:\.\d+)?)/);
+  let duration = durationFromBody ?? (durMatch ? parseFloat(durMatch[1]) : null);
+  if (duration == null && timeMatch) duration = toSeconds(timeMatch[2]) - toSeconds(timeMatch[1]);
+
+  const name = heading
+    .replace(/\(.*?\)/g, '')
+    .replace(/\d+:\d{2}(?:\.\d+)?\s*[–—-]\s*\d+:\d{2}(?:\.\d+)?/g, '')
+    .replace(/[—–|]+\s*$/g, '')
+    .replace(/\s*[—–|-]\s*$/, '')
+    .trim();
+
+  return {
+    id: `scene-${number}`,
+    index,
+    number,
+    name: name || `Scene ${number}`,
+    timecode: timeMatch ? `${timeMatch[1]}–${timeMatch[2]}` : '',
+    duration: duration && duration > 0 ? duration : null,
+    imagePrompt,
+    videoPrompt: videoLines.join('\n'),
+    sceneNegative,
+    lyrics: lyrics.join(' '),
+  };
+}
+
+function toSeconds(tc) {
+  const [m, s] = tc.split(':');
+  return parseInt(m, 10) * 60 + parseFloat(s);
+}
+
+function stripQuotes(s) {
+  return s.replace(/^["“”']+/, '').replace(/["“”']+$/, '');
+}
+
+function clean(s) {
+  return s.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// Builds the text actually sent to the video model. Kling's MCP exposes no
+// separate negative-prompt field, so negatives are appended as an "Avoid:" line.
+export function composeVideoPrompt(scene, sharedNegative, { includeNegatives = true } = {}) {
+  const parts = [scene.videoPrompt.trim()];
+  const negs = [sharedNegative, scene.sceneNegative].filter(Boolean).join(', ');
+  if (includeNegatives && negs) parts.push(`Avoid: ${negs}.`);
+  return parts.filter(Boolean).join('\n');
+}
+
+export function fileTag(scene) {
+  const nn = String(scene.number).padStart(2, '0');
+  const slug = scene.name
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean)
+    .slice(0, 4)
+    .map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase())
+    .join('');
+  return `${nn}_${slug || 'Scene'}`;
+}
+
+// ---------- extended script metadata (cast, style locks, lyrics, overlays) ----------
+
+// Parses every markdown table into {headers, rows, line} objects.
+export function parseTables(markdown) {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  const tables = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^\s*\|.*\|\s*$/.test(lines[i]) || !/^\s*\|?\s*:?-{2,}/.test(lines[i + 1] || '')) continue;
+    const cells = (l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.replace(/\*\*/g, '').trim());
+    const headers = cells(lines[i]).map((h) => h.toLowerCase());
+    const rows = [];
+    let j = i + 2;
+    for (; j < lines.length && /^\s*\|.*\|\s*$/.test(lines[j]); j++) rows.push(cells(lines[j]));
+    // Nearest heading above the table, for context.
+    let heading = '';
+    for (let k = i - 1; k >= 0; k--) if (/^#{1,6}\s/.test(lines[k])) { heading = lines[k].replace(/^#+\s*/, ''); break; }
+    tables.push({ headers, rows, line: i, heading });
+    i = j - 1;
+  }
+  return tables;
+}
+
+function cleanName(raw) {
+  return raw.replace(/\[|\]/g, '').replace(/\(.*?\)/g, '').split(/\s[—–-]\s|,|\//)[0].trim();
+}
+
+export function parseCast(rawMarkdown) {
+  const markdown = unescapeMarkdown(rawMarkdown);
+  const cast = new Map();
+  const add = (name, extra = {}) => {
+    name = cleanName(name);
+    if (!name || name.length > 40 || /^(character|prop|none|n\/a)$/i.test(name)) return;
+    const key = name.toLowerCase();
+    cast.set(key, { name, ...(cast.get(key) || {}), ...extra });
+  };
+
+  for (const t of parseTables(markdown)) {
+    const c0 = t.headers[0] || '';
+    if (!/character|cast|prop/.test(c0) && !/cast/i.test(t.heading)) continue;
+    if (!/cast|character/i.test(t.heading + c0)) continue;
+    const lipIdx = t.headers.findIndex((h) => /lip/.test(h));
+    for (const r of t.rows) add(r[0], { lipSync: lipIdx >= 0 ? r[lipIdx] : undefined, kind: kindOf(r.join(' ')) });
+  }
+
+  // "CHARACTER REFERENCE SHEET — Name" blocks (inside code fences in the template).
+  const text = markdown.replace(/\r\n?/g, '\n');
+  const re = /CHARACTER REFERENCE SHEET\s*[—–-]\s*([^\n]+)\n([\s\S]*?)(?=CHARACTER REFERENCE SHEET\s*[—–-]|\n```|\n#{1,3}\s|$)/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const name = cleanName(m[1]);
+    if (/^\[/.test(m[1].trim())) continue; // unfilled template placeholder
+    add(name, { description: m[2].trim().slice(0, 3000), kind: kindOf(m[2]) });
+  }
+  // Fenced "locked descriptions": a block that opens with the name ("Milo, the cheerful…" or "Locked description: the Fire Truck, …").
+  const fences = [...text.matchAll(/```[^\n]*\n([\s\S]*?)\n\s*```/g)].map((m) => m[1].trim());
+  const list = [...cast.values()];
+  for (const c of list) {
+    const alias = shortName(c.name);
+    const hit = fences.find((f) => new RegExp(`^(?:Locked description:\\s*)?(?:the\\s+)?(?:${escape(c.name)}|${escape(alias)})\\b`, 'i').test(f));
+    if (hit && (!c.description || c.description.length < hit.length)) c.description = hit.replace(/^Locked description:\s*/i, '').slice(0, 3000);
+  }
+  // Short aliases ("Coco" for "Coco the kitten", "Helicopter" for "Rescue Helicopter") when unambiguous.
+  for (const c of list) {
+    const aliases = new Set([c.name]);
+    const short = shortName(c.name);
+    if (short !== c.name) aliases.add(short);
+    const words = c.name.split(/\s+/);
+    const last = words[words.length - 1];
+    if (words.length > 1 && last.length > 3 && /^[A-Z]/.test(last) && !list.some((o) => o !== c && o.name.split(/\s+/).includes(last))) aliases.add(last);
+    c.aliases = [...aliases];
+  }
+  return list;
+}
+
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function shortName(name) {
+  return name.split(/\s+the\s+/i)[0].trim();
+}
+
+function kindOf(text) {
+  const type = (text.match(/Type:\s*\[?([A-Za-z-]+)/) || [])[1] || '';
+  if (/human|toddler|child|kid|person/i.test(type)) return 'Characters';
+  if (/animal/i.test(type)) return 'Animals';
+  if (/vehicle|prop/i.test(type)) return 'Items';
+  if (/\b(vehicles?|trucks?|cars?|trains?|bus|tractors?|boats?|planes?)\b/i.test(text)) return 'Items';
+  if (/\b(animals?|dogs?|cats?|cows?|ducks?|bunny|rabbits?|bears?|pigs?|sheep|horses?|birds?|frogs?)\b/i.test(text)) return 'Animals';
+  return 'Characters';
+}
+
+export function parseStyleLocks(markdown) {
+  const md = unescapeMarkdown(markdown);
+  const grab = (label) => {
+    const m = md.match(new RegExp(`${label}\\s*:?\\s*\\**\\s*:?\\s*["“]([^"”]+)["”]`, 'i'));
+    if (m) return m[1].trim();
+    // "**Scene Style Lock** — starts every scene…" followed by a fenced block.
+    const f = md.match(new RegExp(`${label}[^\\n]*\\n(?:\\s*\\n)*\\s*\`\`\`[^\\n]*\\n([\\s\\S]*?)\\n\\s*\`\`\``, 'i'));
+    return f ? f[1].replace(/\\s+/g, ' ').trim() : '';
+  };
+  return { sceneStyleLock: grab('Scene Style Lock'), charStyleLock: grab('Character Reference Style Lock') };
+}
+
+// Lyrics per scene number from the "Final Cut Timing" table (Scene | Lyric line(s) | Measured start | ...).
+export function parseLyrics(markdown) {
+  const out = {};
+  for (const t of parseTables(markdown)) {
+    const si = t.headers.findIndex((h) => /^scene/.test(h));
+    const li = t.headers.findIndex((h) => /lyric/.test(h));
+    if (si < 0 || li < 0) continue;
+    for (const r of t.rows) {
+      const n = (r[si].match(/\d+[a-z]?/i) || [])[0];
+      if (n && r[li] && !/^\[/.test(r[li])) out[n] = /^["“][^"”]*["”]$/.test(r[li]) ? r[li].slice(1, -1) : r[li];
+    }
+  }
+  return out;
+}
+
+// Overlays from a table under an "Overlays" / "On-Screen Text" heading: Text | Start | End | Position
+export function parseOverlays(markdown) {
+  const out = [];
+  for (const t of parseTables(markdown)) {
+    if (!/overlay|on-screen text|caption/i.test(t.heading)) continue;
+    const ti = t.headers.findIndex((h) => /text|caption|overlay/.test(h));
+    const si = t.headers.findIndex((h) => /start|in\b/.test(h));
+    const ei = t.headers.findIndex((h) => /end|out\b/.test(h));
+    const pi = t.headers.findIndex((h) => /position|where/.test(h));
+    if (ti < 0 || si < 0 || ei < 0) continue;
+    for (const r of t.rows) {
+      const start = parseTime(r[si]); const end = parseTime(r[ei]);
+      if (!r[ti] || start == null || end == null || /^\[/.test(r[ti])) continue;
+      out.push({ type: 'text', text: r[ti].replace(/^["“]|["”]$/g, ''), start, end, position: normPos(pi >= 0 ? r[pi] : '') });
+    }
+  }
+  return out;
+}
+
+function normPos(p) {
+  p = (p || '').toLowerCase();
+  if (/top/.test(p)) return 'top';
+  if (/center|middle/.test(p)) return 'center';
+  if (/lower|third/.test(p)) return 'lower-third';
+  return 'bottom';
+}
+
+export function parseTime(s) {
+  if (s == null) return null;
+  s = String(s).trim();
+  let m = s.match(/^(\d+):(\d{1,2}(?:\.\d+)?)$/);
+  if (m) return parseInt(m[1], 10) * 60 + parseFloat(m[2]);
+  m = s.match(/^(\d+(?:\.\d+)?)\s*s?$/);
+  return m ? parseFloat(m[1]) : null;
+}
+
+export function formatTime(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  const ss = (Math.round(s * 10) / 10).toFixed(s % 1 ? 1 : 0).padStart(2, '0');
+  return `${m}:${ss.length === 3 ? '0' + ss : ss}`;
+}
+
+// Which cast members a scene uses (name appears in its prompts).
+export function charactersInScene(scene, cast) {
+  const hay = `${scene.imagePrompt}\n${scene.videoPrompt}`;
+  return cast.filter((c) => (c.aliases || [c.name]).some((a) => new RegExp(`\\b${escape(a)}\\b`, 'i').test(hay)));
+}
+
+// Scene start/end in seconds from its timecode, or null.
+export function sceneRange(scene) {
+  const m = (scene.timecode || '').match(/(\d+:\d{2}(?:\.\d+)?)\s*[–—-]\s*(\d+:\d{2}(?:\.\d+)?)/);
+  return m ? { start: parseTime(m[1]), end: parseTime(m[2]) } : null;
+}
