@@ -106,7 +106,11 @@ function buildScene(raw, index) {
   const image = [];
   const video = [];
   const lyrics = [];
+  let startImageText = '';
   for (const line of body) {
+    // "**Start image:** the last clean frame of Scene 8A (no new image needed)."
+    const st = line.match(/^\s*(?:[-*]\s*)?(?:\*\*|__)?\s*Start\s+(?:image|frame)\s*:?\s*(?:\*\*|__)?\s*:?\s*(.+)$/i);
+    if (st) { startImageText = st[1].trim(); if (mode === 'image') mode = null; continue; }
     const ly = line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?Lyrics?(?: line\(s\))?\s*:?(?:\*\*)?\s*:?\s*(.+)$/i);
     if (ly) { lyrics.push(ly[1].replace(/^["“]|["”]$/g, '').trim()); continue; }
     const im = line.match(IMAGE_LABEL);
@@ -120,6 +124,7 @@ function buildScene(raw, index) {
   }
 
   const imagePrompt = clean(stripQuotes(image.filter((l) => !/^\s*```/.test(l)).join('\n').trim()));
+  const startImage = parseStartImage(startImageText, imagePrompt, number);
 
   // Video prompt: keep one bullet per line, pull out scene negative + duration.
   let sceneNegative = '';
@@ -158,7 +163,24 @@ function buildScene(raw, index) {
     videoPrompt: videoLines.join('\n'),
     sceneNegative,
     lyrics: lyrics.join(' '),
+    startImage,
   };
+}
+
+// Scenes that reuse another scene's picture instead of getting their own image:
+//   "Start image: the last clean frame of Scene 8A (no new image needed)"  → { from: '8A', mode: 'lastFrame' }
+//   "Start image: same image as Scene 8A" / Image Prompt "Reuse Scene 8A's image" → { from: '8A', mode: 'image' }
+export function parseStartImage(startText, imagePrompt, ownNumber) {
+  const lastFrame = /\b(last|final|end(?:ing)?)\s+(?:clean\s+|good\s+)?frame\b/i;
+  const pick = (text) => {
+    const m = (text || '').match(/\bScene\s+(\d+[a-z]?)\b/i);
+    if (!m || m[1].toLowerCase() === String(ownNumber).toLowerCase()) return null;
+    return { from: m[1], mode: lastFrame.test(text) ? 'lastFrame' : 'image', note: text.replace(/\*\*/g, '').trim() };
+  };
+  if (startText) return pick(startText);
+  // A short image prompt that only points at another scene's picture.
+  if (imagePrompt && imagePrompt.length < 220 && /\b(same|reuse|re-use|use|continue|continuation|no new image)\b/i.test(imagePrompt)) return pick(imagePrompt);
+  return null;
 }
 
 function toSeconds(tc) {
@@ -184,7 +206,7 @@ export function composeVideoPrompt(scene, sharedNegative, { includeNegatives = t
 }
 
 export function fileTag(scene) {
-  const nn = String(scene.number).padStart(2, '0');
+  const nn = String(scene.number).replace(/^\d+/, (d) => d.padStart(2, '0'));
   const slug = scene.name
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)

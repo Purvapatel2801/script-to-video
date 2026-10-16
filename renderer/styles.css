@@ -127,3 +127,4 @@ fieldset label.check { display: flex; }
 .preview-info .kv { grid-template-columns: 110px 1fr; }
 .preview-info { overflow-wrap: anywhere; min-width: 0; }
 pre.suggest { margin: 0; white-space: pre-wrap; font: inherit; }
+.card.reuse { border-style: dashed; }

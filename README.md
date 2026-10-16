@@ -31,7 +31,7 @@ Other commands: `npm test` runs the tests, and `npm run dist` builds an installe
 | 1 | **Create video folder** | Makes `<Episode>/` with `script, audio, characters, images, clips, qc, overlays, final`. All state is saved in `project.json`, so you can close the app and resume later. |
 | 2 | **Load script** | **Option 1:** pick a `.md` file. **Option 2:** paste a Claude doc link + tab name — the app opens the doc in your browser; export that tab (doc name → Export → Markdown) and the app picks the file up from Downloads automatically. The script is copied into `script/`, and the app reads the scenes, the Cast table, the `CHARACTER REFERENCE SHEET` blocks, the Scene/Character Style Locks, the shared negative prompt, the lyric lines from the Final Cut Timing table, and the On-Screen Text/Overlays table. |
 | 3 | **Upload song** | Copies the MP3 into `audio/` and uploads it to Higgsfield storage. |
-| 4 | **Verify timings** | The Higgsfield sandbox transcribes the song word by word (faster-whisper) and each scene's lyric line is found in the real audio. Every scene that differs gets a suggestion with an **Apply** button (or **Apply all**), and each asks for confirmation first. Applying rewrites that scene in the script `.md`: heading timecode and length, `SHOT n (a–b s, …)` windows, the `Duration:` line and the Final Cut Timing row. Scenes longer than Kling's 15s limit are **split** (6 → 6a + 6b) at the nearest SHOT boundary: SHOT beats are divided between the parts, and each part keeps the image prompt (later parts are marked as a continuation). The `.md` in `script/` is updated, and so is the `.md` you loaded with Option 1; both get a one-time `*.before-timing.md` backup. With no lyrics in the script, the script timeline is scaled to the real song length. |
+| 4 | **Verify timings** | The Higgsfield sandbox transcribes the song word by word (faster-whisper) and each scene's lyric line is found in the real audio. Every scene that differs gets a suggestion with an **Apply** button (or **Apply all**), and each asks for confirmation first. Applying rewrites that scene in the script `.md`: heading timecode and length, `SHOT n (a–b s, …)` windows, the `Duration:` line and the Final Cut Timing row. Scenes longer than Kling's 15s limit are **split** (6 → 6a + 6b) at the nearest SHOT boundary: SHOT beats are divided between the parts, and part 1 keeps the image prompt and later parts get `**Start image:** the last clean frame of Scene 6a`. The `.md` in `script/` is updated, and so is the `.md` you loaded with Option 1; both get a one-time `*.before-timing.md` backup. With no lyrics in the script, the script timeline is scaled to the real song length. |
 | 5 | **Load scenes** | Locks the scene list for production. It also detects which characters appear in each scene. |
 | 6 | **Scan image prompts** | Checks each image prompt for: the style lock, the 16:9 frame, camera framing, props likely to produce text (signs, labels), mouth words, toddler-safety staging and prompt length. You can edit prompts in place. |
 | 7 | **Character sheets & elements** | Click **Scan** to pick up sheets from `characters/` (for example `Milo_front.png`) and Kling elements that already have the same name. Or generate a sheet on Higgsfield (turnaround + close-up, 16:9). A reused Kling element's cover image is downloaded and used as that character's sheet. Then **Approve** it and **Save as Kling element**. Element IDs are bound to every scene the character appears in. |
@@ -61,6 +61,21 @@ The Little Hop Kids template works as-is, including Claude Docs' Markdown export
 | `Scene Style Lock: "…"` / `Character Reference Style Lock: "…"` | Style text for scene images and character sheets |
 | Final Cut Timing table (`Scene \| Lyric line(s) covered \| …`) | Lyric anchors for timing verification. A `Lyrics:` line inside a scene also works. |
 | A table under an "Overlays" or "On-Screen Text" heading (`Text \| Start \| End \| Position`) | The overlay list in step 15 |
+
+### Scenes that reuse another scene's picture
+
+A scene can say where its first frame comes from instead of having its own Image Prompt:
+
+```markdown
+### Scene 8B — Turkey Dance: "Wiggle your tail!" — 1:48.0–1:55.0 (generate 7s)
+
+**Start image:** the last clean frame of Scene 8A (no new image needed).
+```
+
+- **"last (clean) frame of Scene 8A"**: 8B's clip starts from the **last frame of 8A's clip**. The Higgsfield sandbox extracts that frame. If both clips are generated together, 8B waits for 8A. If 8A has no clip yet, 8B starts from 8A's image, and Step 12 warns you if 8A's clip changes later so 8B can be regenerated.
+- **"same image as Scene 8A"** (or a short Image Prompt like "Reuse Scene 8A's image"): 8B's clip starts from **8A's approved image**.
+- In both cases 8B gets no image of its own: Steps 6–10 skip it, it follows 8A's approval, and QC runs on 8A. Its own Video Prompt, characters and elements are still used for its clip.
+- When Step 4 splits a long scene, the later parts get this same `**Start image:**` line automatically.
 
 ## Settings worth knowing
 

@@ -176,8 +176,10 @@ export function splitScene(md, number, range) {
     }
     let body = retimeDurationLine(kept.join('\n'), p.duration);
     if (i > 0) {
-      // The image is the continuation frame of the previous part.
-      body = body.replace(/(\*\*Image Prompt[^\n]*\n(?:\s*\n)?(?:\s*```[^\n]*\n)?(?:\s*["“])?)/i, `$1Continuation of Scene ${parts[i - 1].number}: same set, same characters, same positions as its last frame. `);
+      // Later parts have no image of their own: they start from the previous part's last clip frame.
+      const startLine = `**Start image:** the last clean frame of Scene ${parts[i - 1].number} (no new image needed).`;
+      const imgBlock = /(^|\n)[ \t]*(?:[-*]\s*)?(?:\*\*|__)?\s*(?:Image|Still|Keyframe|Seedream)\s+Prompt[\s\S]*?(?=\n[ \t]*(?:[-*]\s*)?(?:\*\*|__)?\s*(?:Video|Kling|Motion|Animation)\s+Prompt)/i;
+      body = imgBlock.test(body) ? body.replace(imgBlock, `$1${startLine}\n`) : `${startLine}\n\n${body.replace(/^\n+/, '')}`;
     }
     return [rewriteHeading(head, { number: p.number, start: p.start, end: p.end, part: `${i + 1}/${parts.length}` }), ...body.split('\n')];
   });
@@ -198,7 +200,7 @@ export function describeSuggestion(prop, scene) {
   if (prop.new.duration > MAX_CLIP + 0.05) {
     const parts = planSplit(prop.new, shotStarts(scene?.videoPrompt || ''));
     out.push(`  split into ${parts.length} scenes (Kling max ${MAX_CLIP}s): ${parts.map((p, i) => `${String(prop.number).replace(/[a-z]$/i, '')}${'abcdefgh'[i]} ${fmt(p.start)}–${fmt(p.end)}`).join(', ')}`);
-    out.push('  each part keeps the image prompt; SHOT beats are divided between the parts');
+    out.push('  SHOT beats are divided between the parts; later parts start from the last frame of the previous part (no new image)');
   }
   return out.join('\n');
 }

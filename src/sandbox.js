@@ -98,6 +98,22 @@ export class Sandbox {
     return this.hub.call('higgsfield', 'media_confirm', { media_id: mediaId, type });
   }
 
+  // Last clean frame of a clip (a little before the end, to skip encoder tail frames) → Higgsfield URL.
+  async lastFrame(clipUrl) {
+    const slot = await this.createUploadSlot(`lastframe-${Date.now()}.png`, 'image/png');
+    const dir = `${ROOT}/lastframe-${Date.now()}`;
+    const put = (extra) => `curl -sS -f -X PUT -H 'Content-Type: image/png' ${extra} --upload-file lf.png ${shq(slot.upload_url)}`;
+    const r = await this.exec(
+      `mkdir -p ${dir} && cd ${dir} && curl -sSfL ${shq(clipUrl)} -o in.mp4 && ` +
+      `ffmpeg -y -loglevel error -sseof -0.15 -i in.mp4 -frames:v 1 -update 1 lf.png && ` +
+      `{ ${put('')} || ${put(`-H 'If-None-Match: *'`)}; } && echo UPLOADED`,
+      { timeout: 100 },
+    );
+    if (!/UPLOADED/.test(r.stdout || '')) throw new Error(`Could not extract the last frame: ${(r.stderr || r.stdout || '').slice(-300)}`);
+    await this.confirm(slot.media_id, 'image');
+    return { url: slot.url, mediaId: slot.media_id };
+  }
+
   // ---- high-level jobs ----
   async transcribe(songUrl, model = 'small', onProgress) {
     const { dir } = await this.runJob('transcribe', 'transcribe.py', [songUrl, 'transcript.json', model], { onProgress, timeoutMin: 20 });

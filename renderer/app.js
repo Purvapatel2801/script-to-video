@@ -104,6 +104,16 @@ const qcPill = (job) => {
 };
 const issues = (qc) => qc?.issues?.length ? h('ul.issues', qc.issues.map((i) => h(`li.${i.severity}`, `[${i.severity}] ${i.frame ? `${i.frame} — ` : ''}${i.description}`))) : null;
 const sceneTitle = (s, right) => h('header', h('h3', h('span.num', `Scene ${s.number}`), ` — ${s.name}`), h('span.right.muted', right ?? `${s.timecode || ''} · ${s.duration ?? '?'}s`));
+// Card body for a scene with "Start image: … Scene 8A" (no image of its own).
+const reuseNote = (s) => s.startImage?.mode === 'lastFrame'
+  ? `Starts from the last frame of Scene ${s.sourceNumber || s.startImage.from}'s clip — no image of its own.`
+  : `Uses Scene ${s.sourceNumber || s.startImage?.from}'s image — no image of its own.`;
+const reuseCard = (s, extra) => h('div.card.reuse',
+  sceneTitle(s, h('span.pill', `↳ Scene ${s.sourceNumber || s.startImage.from}`)),
+  h('div.media', s.sourceImage ? img(s.sourceImage) : `Scene ${s.startImage.from} has no image yet`),
+  h('div.small.run', reuseNote(s)),
+  s.startImage.note && h('div.small.muted', `Script: “${s.startImage.note}”`),
+  extra);
 const charName = (id) => P().characters.find((c) => c.id === id)?.name || id;
 
 // ---------------------------------------------------------------- views
@@ -293,7 +303,7 @@ const VIEWS = {
   images() {
     const p = P();
     if (needScenes()) return needScenes();
-    const missing = p.scenes.filter((s) => s.image?.status !== 'done' && s.image?.status !== 'running');
+    const missing = p.scenes.filter((s) => !s.startImage && s.image?.status !== 'done' && s.image?.status !== 'running');
     const first = p.scenes[0];
     return [
       ...header('8 · Generate scene images', `${['Higgsfield', S.settings.imageModel, S.settings.imageModel === 'gpt_image_2_5' ? S.settings.imageVariant : null, S.settings.imageAspect, S.settings.imageResolution].filter(Boolean).join(' · ')} makes each keyframe, with the scene\'s approved character sheets as image references. With auto-QC on, every image is checked by Claude and regenerated with a corrected prompt if it fails.`),
@@ -303,7 +313,7 @@ const VIEWS = {
           if (!first?.imageApproved && !confirm(`Scene ${first?.number} isn't approved yet — the rule is to lock its look first. Generate all anyway?`)) return;
           if (confirm(`Generate ${missing.length} image(s) on Kling? This uses credits.`)) call('images:generate', missing.map((s) => s.id));
         } }, `Generate all missing (${missing.length})`)),
-      h('div.grid', p.scenes.map((s) => h(`div.card${s.imageApproved ? '.approved' : ''}`,
+      h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s) : h(`div.card${s.imageApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.image)),
         h('div.media', s.image?.status === 'done' ? img(s.image.file) : statusLine(s.image, 'image')),
         h('details', h('summary', 'Prompt & reference'),
@@ -319,7 +329,7 @@ const VIEWS = {
   imageQc() {
     const p = P();
     if (needScenes()) return needScenes();
-    const done = p.scenes.filter((s) => s.image?.status === 'done');
+    const done = p.scenes.filter((s) => !s.startImage && s.image?.status === 'done');
     const failing = done.filter((s) => s.image.qc && !s.image.qc.pass);
     return [
       ...header('9 · Image QC', 'Claude compares each image with its Image Prompt and the character reference sheets: character match, extra/missing subjects, text, anatomy, framing, props, closed mouths, style and safety.'),
@@ -343,7 +353,7 @@ const VIEWS = {
     if (needScenes()) return needScenes();
     return [
       ...header('10 · Review & approve images', 'Human sign-off. Only approved images are animated. Pick an earlier version, or edit the prompt and regenerate.'),
-      h('div.grid', p.scenes.map((s) => h(`div.card${s.imageApproved ? '.approved' : ''}`,
+      h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s, h('div.small', s.imageReady ? h('span.ok', `✓ Scene ${s.sourceNumber} is approved`) : h('span.warn', `Follows Scene ${s.sourceNumber || s.startImage.from}'s approval`))) : h(`div.card${s.imageApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.image)),
         h('div.media', s.image?.status === 'done' ? img(s.image.file) : statusLine(s.image, 'image')),
         s.imageAttempts?.length > 1 && h('div.thumbs', s.imageAttempts.map((a) => h(`img${a.n === s.image?.attempt ? '.cur' : ''}`, { src: fileUrl(a.file), title: `v${a.n}`, onclick: () => call('image:attempt', s.id, a.n) }))),
@@ -373,15 +383,17 @@ const VIEWS = {
   clips() {
     const p = P();
     if (needScenes()) return needScenes();
-    const ready = p.scenes.filter((s) => s.imageApproved && s.clip?.status !== 'done' && s.clip?.status !== 'running');
+    const ready = p.scenes.filter((s) => s.imageReady && s.clip?.status !== 'done' && s.clip?.status !== 'running');
     return [
-      ...header('12 · Generate clips', `Kling ${S.settings.clipModel} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot ? ' with multi-shot camera' : ''}: the approved image is the first frame, character elements are bound, SHOT beats drive the cuts.`),
+      ...header('12 · Generate clips', `Kling ${S.settings.clipModel} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot ? ' with multi-shot camera' : ''}: the approved image is the first frame (scenes marked “Start image: … Scene 8A” continue from 8A), character elements are bound, SHOT beats drive the cuts.`),
       h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) on Kling? This uses credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`)),
       h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.clip)),
-        h('div.media', s.clip?.status === 'done' ? vid(s.clip.file) : s.image?.file ? img(s.image.file) : 'No image'),
-        h('div.row', h('button', { disabled: !s.imageApproved || busy(`clip:${s.id}`), onclick: () => (s.clip?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('clip:generate', s.id) }, s.clip?.status === 'done' ? 'Regenerate' : 'Generate clip'),
-          !s.imageApproved ? h('span.small.warn', 'Image not approved') : statusLine(s.clip, 'clip'))))),
+        h('div.media', s.clip?.status === 'done' ? vid(s.clip.file) : (s.image?.file || s.sourceImage) ? img(s.image?.file || s.sourceImage) : 'No image'),
+        s.startImage && h('div.small.run', s.clip?.startFrom ? `First frame: ${s.clip.startFrom}` : reuseNote(s)),
+        s.startStale && h('div.small.warn', `Scene ${s.sourceNumber}'s clip changed after this clip was made — regenerate so the motion continues smoothly.`),
+        h('div.row', h('button', { disabled: !s.imageReady || busy(`clip:${s.id}`), onclick: () => (s.clip?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('clip:generate', s.id) }, s.clip?.status === 'done' ? 'Regenerate' : 'Generate clip'),
+          !s.imageReady ? h('span.small.warn', s.startImage ? `Scene ${s.sourceNumber || s.startImage.from}'s image not approved` : 'Image not approved') : statusLine(s.clip, 'clip'))))),
     ];
   },
 

@@ -122,7 +122,14 @@ export class Pipeline {
   touch() { this.emit('project:changed', this.view()); }
 
   view() {
-    return this.p && { ...this.p, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
+    if (!this.p) return null;
+    const scenes = this.p.scenes.map((s) => {
+      const src = s.startImage ? this.findScene(s.startImage.from) : null;
+      return { ...s, imageReady: this.imageApprovedFor(s), sourceNumber: src?.number || null,
+        sourceImage: src?.image?.file || null,
+        startStale: !!(s.startImage?.mode === 'lastFrame' && s.clip?.status === 'done' && s.startFrame && src?.clip?.file && s.startFrame.fromClip !== src.clip.file) };
+    });
+    return { ...this.p, scenes, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
   }
 
   sub(...parts) { return path.join(this.p.dir, ...parts); }
@@ -160,9 +167,10 @@ export class Pipeline {
     const sceneGate = p?.scenesLoadedAt ? null : 'blocked';
     st.imagePrompts = sceneGate || (p.imageScanAt ? (any((s) => s.lint?.image?.some((l) => l.level === 'error')) ? 'warn' : 'done') : 'ready');
     st.characters = sceneGate || (p.characters.length && p.characters.every((c) => c.elementId && (c.approved || c.elementSource === 'existing')) ? 'done' : 'ready');
-    st.images = sceneGate || (all((s) => s.image?.status === 'done') ? 'done' : any((s) => s.image?.status === 'running') ? 'running' : 'ready');
-    st.imageQc = sceneGate || (all((s) => s.image?.qc?.pass) ? 'done' : any((s) => s.image?.qc && !s.image.qc.pass) ? 'warn' : 'ready');
-    st.imageApproval = sceneGate || (all((s) => s.imageApproved) ? 'done' : 'ready');
+    const own = (fn) => (s) => (s.startImage ? true : fn(s));
+    st.images = sceneGate || (all(own((s) => s.image?.status === 'done')) ? 'done' : any((s) => s.image?.status === 'running') ? 'running' : 'ready');
+    st.imageQc = sceneGate || (all(own((s) => s.image?.qc?.pass)) ? 'done' : any((s) => s.image?.qc && !s.image.qc.pass) ? 'warn' : 'ready');
+    st.imageApproval = sceneGate || (all((s) => this.imageApprovedFor(s)) ? 'done' : 'ready');
     st.videoPrompts = sceneGate || (p.videoScanAt ? (any((s) => s.lint?.video?.some((l) => l.level === 'error')) ? 'warn' : 'done') : 'ready');
     st.clips = sceneGate || (all((s) => s.clip?.status === 'done') ? 'done' : any((s) => s.clip?.status === 'running') ? 'running' : 'ready');
     st.clipQc = sceneGate || (all((s) => s.clip?.qc?.pass) ? 'done' : any((s) => s.clip?.qc && !s.clip.qc.pass) ? 'warn' : 'ready');
@@ -333,6 +341,13 @@ export class Pipeline {
     for (const s of this.p.scenes) {
       const t = s.imagePrompt || '';
       const L = [];
+      if (s.startImage) {
+        const src = this.findScene(s.startImage.from);
+        s.lint = { ...s.lint, image: src
+          ? [{ level: 'info', msg: `No own image: starts from ${s.startImage.mode === 'lastFrame' ? `the last frame of Scene ${src.number}'s clip` : `Scene ${src.number}'s image`}.` }]
+          : [{ level: 'error', msg: `Start image points to Scene ${s.startImage.from}, which is not in the script.` }] };
+        continue;
+      }
       if (!t.trim()) L.push({ level: 'error', msg: 'Image prompt is empty.' });
       if (lock && !t.includes(lock.slice(0, 50))) L.push({ level: 'warn', msg: 'Scene Style Lock wording is missing or changed.' });
       if (!/16:9/.test(t)) L.push({ level: 'warn', msg: 'Does not state "Full 16:9 frame".' });
@@ -518,8 +533,65 @@ export class Pipeline {
     return mediaId;
   }
 
+  // ---------- scenes that reuse another scene's picture (Start image: …) ----------
+  findScene(number) {
+    return this.p.scenes.find((x) => String(x.number).toLowerCase() === String(number).toLowerCase()) || null;
+  }
+
+  sourceScene(s) {
+    if (!s.startImage) return null;
+    const src = this.findScene(s.startImage.from);
+    this.need(src, `Scene ${s.number} starts from Scene ${s.startImage.from}, which is not in the script.`);
+    this.need(!src.startImage || src.startImage.from.toLowerCase() !== String(s.number).toLowerCase(), `Scenes ${s.number} and ${src.number} point at each other.`);
+    return src;
+  }
+
+  // A reusing scene's image is approved when its source scene's image is.
+  imageApprovedFor(s, seen = new Set()) {
+    if (!s.startImage) return !!s.imageApproved;
+    const src = this.findScene(s.startImage.from);
+    if (!src || seen.has(src.id)) return false;
+    seen.add(s.id);
+    return this.imageApprovedFor(src, seen);
+  }
+
+  async waitForTask(key, timeoutMs = 30 * 60_000) {
+    const until = Date.now() + timeoutMs;
+    while (this.busy.has(key) && Date.now() < until) await new Promise((r) => setTimeout(r, 2000));
+  }
+
+  // First frame for a clip: the scene's own image, the source scene's image, or the last frame of the
+  // source scene's clip (waits for that clip if it is being made; falls back to the source image).
+  async startFrameFor(s) {
+    if (!s.startImage) return { asset: s.image, label: `Scene ${s.number} image` };
+    const src = this.sourceScene(s);
+    if (s.startImage.mode === 'lastFrame') {
+      if (this.busy.has(`clip:${src.id}`)) {
+        s.clip.detail = `waiting for Scene ${src.number}'s clip`;
+        this.touch();
+        await this.waitForTask(`clip:${src.id}`);
+      }
+      if (src.clip?.status === 'done' && src.clip.file) {
+        if (s.startFrame?.fromClip !== src.clip.file || !fs.existsSync(s.startFrame.file)) {
+          s.clip.detail = `taking the last frame of Scene ${src.number}'s clip`;
+          this.touch();
+          if (!src.clip.hfUrl) src.clip.hfUrl = (await this.sandbox.uploadLocal(src.clip.file)).url;
+          const { url } = await this.sandbox.lastFrame(src.clip.hfUrl);
+          const file = await this.download(url, this.sub('images', `${fileTag(s)}_start_from_${fileTag(src)}_lastframe.png`));
+          s.startFrame = { file, fromClip: src.clip.file, provider: 'local', at: Date.now() };
+        }
+        return { asset: s.startFrame, label: `last frame of Scene ${src.number}'s clip` };
+      }
+      this.log(`Scene ${s.number}: Scene ${src.number} has no clip yet — starting from Scene ${src.number}'s image instead of its last frame`);
+    }
+    const srcImg = src.startImage ? (await this.startFrameFor(src)).asset : src.image;
+    this.need(srcImg?.file, `Scene ${src.number} has no image yet.`);
+    return { asset: srcImg, label: `Scene ${src.number} image` };
+  }
+
   async generateImage(id, { prompt, auto = true } = {}) {
     const s = this.scene(id);
+    this.need(!s.startImage, `Scene ${s.number} has no image of its own — it starts from Scene ${s.startImage?.from}${s.startImage?.mode === 'lastFrame' ? "'s last clip frame" : "'s image"}.`);
     const settings = this.getSettings();
     return this.task(`image:${id}`, `Image for scene ${s.number}`, async () => {
       const usePrompt = prompt || s.imagePrompt;
@@ -585,6 +657,7 @@ export class Pipeline {
 
   async imageQc(id, { fix = false } = {}) {
     const s = this.scene(id);
+    this.need(!s.startImage, `Scene ${s.number} reuses Scene ${s.startImage?.from}'s picture — QC that scene instead.`);
     this.need(s.image?.status === 'done', `Scene ${s.number} has no image yet.`);
     if (fix) return this.#imageQcAndFix(s);
     return this.task(`imageqc:${id}`, `QC image ${s.number}`, () => this.#runImageQc(s));
@@ -593,6 +666,7 @@ export class Pipeline {
   // ---------- 10. approval ----------
   approveImage(id, approved = true) {
     const s = this.scene(id);
+    this.need(!s.startImage, `Scene ${s.number} follows Scene ${s.startImage?.from}'s approval.`);
     this.need(!approved || s.image?.status === 'done', 'No image to approve.');
     s.imageApproved = approved;
     if (approved) s.imageApprovedAt = Date.now();
@@ -650,7 +724,7 @@ export class Pipeline {
   async generateClip(id, { prompt, auto = true } = {}) {
     const s = this.scene(id);
     const settings = this.getSettings();
-    this.need(s.imageApproved, `Approve scene ${s.number}'s image first.`);
+    this.need(this.imageApprovedFor(s), s.startImage ? `Approve Scene ${s.startImage.from}'s image first (Scene ${s.number} starts from it).` : `Approve scene ${s.number}'s image first.`);
     return this.task(`clip:${id}`, `Clip for scene ${s.number}`, async () => {
       this.bindElements();
       const gen = this.gen();
@@ -673,9 +747,13 @@ export class Pipeline {
         ];
         if (elements.length) args.push({ name: 'elements', value: JSON.stringify(elements.map((e) => ({ id: e.id, bindName: e.name }))) });
         const inputName = /omni/.test(settings.clipModel) ? 'image_1' : 'first_image';
+        const start = await this.startFrameFor(s);
+        s.clip.startFrom = start.label;
+        s.clip.detail = null;
+        this.touch();
         const res = await this.hub.call('kling', 'image_to_video', {
           model: settings.clipModel, arguments: args,
-          inputs: [{ name: inputName, inputType: 'URL', url: await this.klingUrlFor(s.image) }],
+          inputs: [{ name: inputName, inputType: 'URL', url: await this.klingUrlFor(start.asset) }],
           rationale: `Scene ${s.number} clip for the user's kids' music video: approved keyframe as first frame, multi-shot camera per the SHOT beats, bound character elements.`,
         });
         const gid = findId(res, /generation_?id|task_?id/i);

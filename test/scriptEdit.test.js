@@ -70,7 +70,10 @@ test('split: a 20s scene becomes 6a + 6b at the nearest SHOT boundary, prompts a
   assert.equal(a.duration, 13);
   assert.equal(b.duration, 8);
   assert.equal(b.sceneNegative, 'extra ducks');
-  assert.match(b.imagePrompt, /^Continuation of Scene 6a: same set/);
+  assert.equal(b.imagePrompt, '');
+  assert.deepEqual({ from: b.startImage.from, mode: b.startImage.mode }, { from: '6a', mode: 'lastFrame' });
+  assert.match(md, /### Scene 6b[^\n]*\n\n\*\*Start image:\*\* the last clean frame of Scene 6a \(no new image needed\)\.\n\n\*\*Video Prompt\*\*/);
+  assert.match(a.imagePrompt, /Wobbles waddles across the path/);
   assert.match(md, /\| 6a \| "Blue and white!".* \| 0:37\.1 \| 0:49\.9 \| 12\.8 s \| 13 s \|/);
   assert.match(md, /\| 6b \| \(continues Scene 6a\) \| 0:49\.9 \| 0:57\.1 \| 7\.2 s \| 8 s \|/);
   assert.ok(scenes.find((s) => s.number === '7'), 'next scene still there');

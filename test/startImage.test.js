@@ -1,0 +1,111 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Pipeline } from '../src/pipeline.js';
+
+const MD = `# Ep64 — Thanksgiving Song
+
+### Scene 8A — Turkey Dance: "Shake!" — 1:41.0–1:48.0 (generate 7s)
+
+**Image Prompt**
+
+\`\`\`
+3D CGI style. Full 16:9 frame, medium wide shot. Tom the turkey on a stage.
+\`\`\`
+
+**Video Prompt**
+
+\`\`\`
+Subject: Tom
+SHOT 1 (0–7 s): Tom shakes his feathers.
+Camera: slow push-in.
+No lip sync.
+\`\`\`
+
+### Scene 8B — Turkey Dance: "Wiggle your tail!" — 1:48.0–1:55.0 (generate 7s)
+
+**Start image:** the last clean frame of Scene 8A (no new image needed).
+
+**Video Prompt**
+
+\`\`\`
+Subject: Tom
+SHOT 1 (0–7 s): Tom wiggles his tail.
+Camera: static wide.
+No lip sync.
+\`\`\`
+`;
+
+function setup() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'start-'));
+  const md = path.join(root, 'ep64.md'); fs.writeFileSync(md, MD);
+  const calls = [];
+  let n = 0;
+  const hub = { async call(server, tool, args) {
+    calls.push({ tool, args });
+    if (tool === 'generate_image') return { job_id: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}` };
+    if (tool === 'image_to_video') return { generationId: `g${++n}` };
+    throw new Error(`unexpected ${tool}`);
+  } };
+  const pl = new Pipeline({ hub, getSettings: () => ({ autoQc: false }), getApiKey: () => '' });
+  pl.download = async (url, file) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, url); return file; };
+  const gen = pl.gen.bind(pl);
+  pl.gen = () => { const g = gen(); g.higgsWait = async (id) => `https://hf/${id}.png`;
+    g.klingWait = async (gid) => { await new Promise((r) => setTimeout(r, 30)); return `https://kling/${gid}.mp4`; };
+    g.klingUploadFile = async (f) => `https://kling.up/${path.basename(f)}`; return g; };
+  const lastFrames = [];
+  pl.sandbox = { uploadLocal: async (f) => ({ mediaId: 'm', url: `https://hf/${path.basename(f)}` }),
+    lastFrame: async (u) => { lastFrames.push(u); return { url: 'https://hf/lastframe.png', mediaId: 'lf' }; } };
+  pl.createProject(root, 'Ep64');
+  pl.loadScript(md);
+  pl.loadScenes();
+  return { pl, calls, lastFrames };
+}
+
+const firstImage = (calls, i = -1) => calls.filter((c) => c.tool === 'image_to_video').at(i).args.inputs[0].url;
+
+test('8B has no image of its own and follows 8A', async () => {
+  const { pl } = setup();
+  const b = pl.findScene('8b');
+  assert.deepEqual({ from: b.startImage.from, mode: b.startImage.mode }, { from: '8A', mode: 'lastFrame' });
+  pl.scanImagePrompts();
+  assert.equal(b.lint.image[0].level, 'info');
+  await assert.rejects(pl.generateImage(b.id), /no image of its own/);
+  assert.throws(() => pl.approveImage(b.id), /follows Scene 8A/);
+  await assert.rejects(pl.generateClip(b.id), /Approve Scene 8A's image first/);
+  await pl.generateImage(pl.findScene('8A').id);
+  pl.approveImage(pl.findScene('8A').id);
+  assert.equal(pl.view().scenes.find((s) => s.number === '8B').imageReady, true);
+  assert.equal(pl.stepStates().images, 'done');
+  assert.equal(pl.stepStates().imageApproval, 'done');
+});
+
+test('8B clip: falls back to 8A image, then uses the last frame of 8A\'s clip', async () => {
+  const { pl, calls, lastFrames } = setup();
+  const a = pl.findScene('8A'); const b = pl.findScene('8B');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await pl.generateClip(b.id);
+  assert.match(firstImage(calls), /08A_.*_v1\.png$/, 'falls back to 8A image');
+  assert.equal(b.clip.startFrom, 'Scene 8A image');
+  await pl.generateClip(a.id);
+  await pl.generateClip(b.id);
+  assert.equal(lastFrames.length, 1);
+  assert.match(firstImage(calls), /lastframe\.png$/);
+  assert.match(b.clip.startFrom, /last frame of Scene 8A's clip/);
+});
+
+test('generated together, 8B waits for 8A\'s clip and starts from its last frame', async () => {
+  const { pl, calls, lastFrames } = setup();
+  const a = pl.findScene('8A'); const b = pl.findScene('8B');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await Promise.all([pl.generateClip(a.id), pl.generateClip(b.id)]);
+  const order = calls.filter((c) => c.tool === 'image_to_video').map((c) => c.args.inputs[0].url);
+  assert.equal(order.length, 2);
+  assert.match(order[0], /08A_.*\.png$/);
+  assert.match(order[1], /lastframe\.png$/);
+  assert.equal(lastFrames.length, 1);
+});
