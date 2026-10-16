@@ -126,3 +126,4 @@ fieldset label.check { display: flex; }
 .preview-info h3, .preview-info h4 { margin: 0; }
 .preview-info .kv { grid-template-columns: 110px 1fr; }
 .preview-info { overflow-wrap: anywhere; min-width: 0; }
+pre.suggest { margin: 0; white-space: pre-wrap; font: inherit; }

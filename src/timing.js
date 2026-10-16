@@ -88,21 +88,34 @@ const round = (x) => Math.round(x * 10) / 10;
 
 // Re-times "SHOT n (a–b)" windows in a video prompt. Handles relative seconds (0–3s)
 // and absolute song timecodes (0:21–0:24).
+// One SHOT window: "(0–2.4 s, …", "(3–7s)", "(0:21–0:24)". Captures a, gap, dash, gap, b, unit; the
+// window may be followed by ")" or by ", lyric/notes…".
+export const SHOT_WINDOW = /\((\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?)(\s*s?\s*)([–—-])(\s*)(\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?)(\s*s?)(?=\s*[,)])/g;
+
+export const fmtRel = (x) => `${Math.round(x * 10) / 10}`;
+
+// Re-times "SHOT n (a–b …)" windows in a video prompt. Relative seconds scale with the new length;
+// absolute song timecodes (0:21–0:24) move with the scene.
 export function retimeVideoPrompt(prompt, oldRange, newRange) {
   if (!oldRange || !newRange) return prompt;
   const k = newRange.duration / (oldRange.duration || newRange.duration);
-  const fmtRel = (x) => `${Math.round(x * 2) / 2}`.replace(/\.0$/, '');
-  return prompt.replace(/\((\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?)\s*s?\s*([–—-])\s*(\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?)\s*(s?)\)/g, (all, a, dash, b, unit) => {
-    const abs = a.includes(':');
+  let out = prompt.replace(SHOT_WINDOW, (all, a, g1, dash, g2, b, unit) => {
     const ta = parseTime(a); const tb = parseTime(b);
     if (ta == null || tb == null) return all;
-    if (abs) {
-      const na = newRange.start + (ta - oldRange.start) * k;
-      const nb = newRange.start + (tb - oldRange.start) * k;
-      return `(${formatTime(na)}${dash}${formatTime(nb)})`;
+    if (a.includes(':')) {
+      return `(${formatTime(newRange.start + (ta - oldRange.start) * k)}${g1}${dash}${g2}${formatTime(newRange.start + (tb - oldRange.start) * k)}${unit}`;
     }
-    return `(${fmtRel(ta * k)}${dash}${fmtRel(tb * k)}${unit || 's'})`;
+    return `(${fmtRel(ta * k)}${g1}${dash}${g2}${fmtRel(tb * k)}${unit || 's'}`;
   });
+  out = retimeDurationLine(out, newRange.duration);
+  return out;
+}
+
+// "Duration: 9s (final cut 8.7s; …)" → new generate length + final cut.
+export function retimeDurationLine(text, duration) {
+  const gen = Math.min(15, Math.max(3, Math.ceil(duration - 0.05)));
+  return text.replace(/(Duration\s*:\s*)(\d+(?:\.\d+)?)(\s*s)/gi, `$1${gen}$3`)
+    .replace(/(final cut\s*)(\d+(?:\.\d+)?)(\s*s)/gi, `$1${fmtRel(duration)}$3`);
 }
 
 export function applyTiming(scene, proposal) {

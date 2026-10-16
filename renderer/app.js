@@ -186,31 +186,46 @@ const VIEWS = {
     if (!p) return needProject();
     const t = p.timing;
     const props = t?.proposals || [];
-    const checks = new Map();
+    const pending = props.filter((x) => (x.changed || x.tooLong) && !x.applied && !x.dismissed);
+    const apply = (list) => {
+      const msg = `Apply ${list.length} timing suggestion${list.length > 1 ? 's' : ''}?\n\n${list.map((x) => x.summary).join('\n\n')}\n\n`
+        + `This updates the scene timecodes, SHOT windows and Duration lines in the image/video prompts, splits scenes longer than 15s, `
+        + `and saves the changes into the script .md (a backup copy is kept).`;
+      if (confirm(msg)) call('timing:apply', list.map((x) => x.id)).then(refresh);
+    };
+    const status = (x) => {
+      if (x.applied) return h('span.ok.small', x.splitInto ? `✓ applied · split into ${x.splitInto.join(' + ')}` : '✓ applied');
+      if (x.dismissed) return h('span.muted.small', 'kept script timing');
+      if (!x.changed && !x.tooLong) return h('span.ok.small', 'matches');
+      return h('div.row',
+        h('button.primary', { onclick: () => apply([x]) }, x.tooLong ? 'Split & apply' : 'Apply'),
+        h('button.link', { onclick: () => call('timing:dismiss', x.id) }, 'Keep script'));
+    };
     return [
-      ...header('4 · Verify song vs. script timings', 'The song is transcribed word by word in the Higgsfield sandbox. Each scene\'s lyric line is found in the real audio and its start/end compared with the script. Accepting a change also re-times the SHOT windows inside that scene\'s video prompt.'),
+      ...header('4 · Verify song vs. script timings', 'The song is transcribed word by word in the Higgsfield sandbox. Each scene\'s lyric line is found in the real audio and compared with the script. Every suggestion asks before it is applied; applying updates the prompts and the script .md.'),
       h('div.toolbar',
         h('button.primary', { disabled: !p.song?.url || busy('timing'), onclick: () => call('timing:verify') }, t?.verifiedAt ? 'Re-run verification' : 'Verify timings'),
         t?.status === 'running' && h('span.status.running', `Working: ${t.step}…`),
-        props.length && h('button', { onclick: () => { const ids = [...checks].filter(([, c]) => c.checked).map(([id]) => id); if (ids.length) call('timing:apply', ids); } }, 'Apply selected changes')),
+        pending.length ? h('button', { onclick: () => apply(pending) }, `Apply all suggestions (${pending.length})`) : null),
       t?.verifiedAt && h('div.box', kv(
         'Song length', `${t.songDuration}s`, 'Script plans', `${t.scriptEnd}s`,
         'Difference', h(Math.abs(t.songDuration - t.scriptEnd) > 1 ? 'span.warn' : 'span.ok', `${(t.songDuration - t.scriptEnd).toFixed(1)}s`),
         'Words recognised', String(p.song.words ?? 0))),
+      t?.lastApply && h('div.box.small', h('span.ok', `✓ Script .md updated (${t.lastApply.done.join(', ')})`), h('div.muted', `Backup of the original: ${t.lastApply.backup}`),
+        t.lastApply.errors?.length ? h('div.err', t.lastApply.errors.join(' · ')) : null),
       props.length && h('div.box', h('table',
-        h('tr', h('th', ''), h('th', 'Scene'), h('th', 'Lyric anchor'), h('th', 'Script'), h('th', 'Song'), h('th', 'Δ start'), h('th', 'How'), h('th', '')),
+        h('tr', h('th', 'Scene'), h('th', 'Lyric anchor'), h('th', 'Script'), h('th', 'Song'), h('th', 'Suggestion'), h('th', '')),
         props.map((x) => {
-          const cb = h('input', { type: 'checkbox', checked: x.changed && !x.applied && !x.dismissed, disabled: x.applied });
-          checks.set(x.id, cb);
           const sc = p.draftScenes.find((d) => d.id === x.id);
           const d = x.old ? x.new.start - x.old.start : null;
           return h('tr',
-            h('td', cb), h('td', `${x.number}`), h('td.small', sc?.lyrics || h('span.muted', '—')),
+            h('td', `${x.number}`), h('td.small', (sc || {}).lyrics || h('span.muted', '—')),
             h('td', x.old ? `${fmt(x.old.start)}–${fmt(x.old.end)} (${x.old.duration.toFixed(1)}s)` : '—'),
-            h('td', `${fmt(x.new.start)}–${fmt(x.new.end)} (${x.new.duration.toFixed(1)}s)`, x.tooLong ? h('div.err.small', '>15s — split scene') : null),
-            h('td', h(d == null ? 'span.muted' : Math.abs(d) > 0.3 ? 'span.warn' : 'span.ok', d == null ? '—' : `${d >= 0 ? '+' : ''}${d.toFixed(1)}s`)),
-            h('td.small.muted', `${x.method}${x.confidence < 1 ? ` (${Math.round(x.confidence * 100)}%)` : ''}`),
-            h('td', x.applied ? h('span.ok.small', 'applied') : x.dismissed ? h('span.muted.small', 'kept') : x.changed ? h('button.link', { onclick: () => call('timing:dismiss', x.id) }, 'Keep script') : h('span.ok.small', 'matches')));
+            h('td', `${fmt(x.new.start)}–${fmt(x.new.end)} (${x.new.duration.toFixed(1)}s)`,
+              d != null && Math.abs(d) > 0.3 ? h('div.small.warn', `start ${d >= 0 ? '+' : ''}${d.toFixed(1)}s`) : null,
+              h('div.small.muted', `${x.method}${x.confidence < 1 ? ` (${Math.round(x.confidence * 100)}%)` : ''}`)),
+            h('td.small', (x.changed || x.tooLong) ? h('pre.suggest', x.summary || '') : h('span.muted', 'no change')),
+            h('td', status(x)));
         }))),
       t?.transcriptPreview?.length && h('details.box', h('summary', 'Transcript (first lines)'), h('div.small', t.transcriptPreview.map(([txt, a]) => h('div', h('span.muted', `${fmt(a)}  `), txt)))),
     ];
@@ -223,7 +238,7 @@ const VIEWS = {
     return [
       ...header('5 · Load scenes', 'Locks the scene list (with any timing fixes) for production. Re-loading keeps images and clips already made for unchanged scenes.'),
       h('div.toolbar', h('button.primary', { disabled: !p.draftScenes.length, onclick: async () => { await call('scenes:load'); current = 'imagePrompts'; refresh(); } }, p.scenesLoadedAt ? 'Reload scenes' : 'Load scenes'),
-        p.timing?.proposals?.some((x) => x.changed && !x.applied && !x.dismissed) && h('span.warn', 'Some timing changes from step 4 are not applied yet.')),
+        p.timing?.proposals?.some((x) => (x.changed || x.tooLong) && !x.applied && !x.dismissed) && h('span.warn', 'Some timing suggestions from step 4 are not applied yet.')),
       h('div.box', h('table', h('tr', h('th', '#'), h('th', 'Scene'), h('th', 'Time'), h('th', 'Clip'), h('th', 'Characters'), h('th', 'Lyrics')),
         list.map((s) => h('tr', h('td', s.number), h('td', s.name), h('td', s.timecode || '—'), h('td', `${s.duration ?? '?'}s`),
           h('td', (s.characters || []).map(charName).join(', ') || h('span.muted', '—')), h('td.small', s.lyrics || h('span.muted', '—')))))),

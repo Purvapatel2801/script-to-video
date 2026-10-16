@@ -141,7 +141,7 @@ function buildScene(raw, index) {
   if (duration == null && timeMatch) duration = toSeconds(timeMatch[2]) - toSeconds(timeMatch[1]);
 
   const name = heading
-    .replace(/\(.*?\)/g, '')
+    .replace(/\((?!part \d+\/\d+\))[^)]*\)/gi, '')
     .replace(/\d+:\d{2}(?:\.\d+)?\s*[–—-]\s*\d+:\d{2}(?:\.\d+)?/g, '')
     .replace(/[—–|]+\s*$/g, '')
     .replace(/\s*[—–|-]\s*$/, '')

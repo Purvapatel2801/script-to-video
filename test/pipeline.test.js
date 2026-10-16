@@ -34,7 +34,7 @@ test('timing: lyric anchors move scene boundaries and re-time SHOT windows', () 
   assert.equal(props[1].method, 'lyrics');
   assert.ok(props[0].changed && props[1].changed);
   const out = retimeVideoPrompt('SHOT 1 (0–3s): a\nSHOT 2 (3–7s): b', { start: 0, end: 7, duration: 7 }, { start: 0, end: 8.5, duration: 8.5 });
-  assert.equal(out, 'SHOT 1 (0–3.5s): a\nSHOT 2 (3.5–8.5s): b');
+  assert.equal(out, 'SHOT 1 (0–3.6s): a\nSHOT 2 (3.6–8.5s): b');
 });
 
 test('timing: no lyrics → script timeline is scaled to the real song length', () => {
@@ -87,7 +87,9 @@ test('pipeline: folder → script → scenes → characters → images → clips
   const p = pl.createProject(root, 'Ep70 Fruit Colors');
   for (const d of ['script', 'audio', 'characters', 'images', 'clips', 'qc', 'final']) assert.ok(fs.existsSync(path.join(p.dir, d)));
 
-  pl.loadScript(SAMPLE);
+  const sampleCopy = path.join(root, 'example-episode.md');
+  fs.copyFileSync(SAMPLE, sampleCopy);
+  pl.loadScript(sampleCopy);
   assert.equal(p.draftScenes.length, 2);
   assert.deepEqual(p.characters.map((c) => c.name), ['Milo', 'Pip']);
 
@@ -99,6 +101,13 @@ test('pipeline: folder → script → scenes → characters → images → clips
   const changed = p.timing.proposals.filter((x) => x.changed).map((x) => x.id);
   pl.applyTimings(changed);
   assert.equal(p.draftScenes[1].timecode, '0:08.5–0:21');
+  const savedMd = fs.readFileSync(p.script.file, 'utf8');
+  assert.match(savedMd, /### Scene 2 — Banana slip — 0:08\.5–0:21 \(12\.5s\)/);
+  assert.match(savedMd, /SHOT 2 \(6\.3–12\.5s\)/);
+  assert.match(savedMd, /\| 2 \| Yellow banana, peel it down \| 0:08\.5 \| 0:21 \| 13s \|/);
+  assert.ok(fs.existsSync(p.script.file.replace(/\.md$/, '.before-timing.md')), 'backup kept');
+  assert.equal(fs.readFileSync(sampleCopy, 'utf8'), savedMd, 'the loaded .md is updated too');
+  assert.ok(fs.existsSync(sampleCopy.replace(/\.md$/, '.before-timing.md')), 'original backed up');
   pl.loadScenes();
   assert.deepEqual(p.scenes[1].characters, ['char-milo', 'char-pip']);
 
@@ -137,7 +146,7 @@ test('pipeline: folder → script → scenes → characters → images → clips
   assert.equal(arg('resolution'), '720p');
   assert.equal(arg('prefer_multi_shots'), 'true');
   assert.equal(arg('duration'), '13');
-  assert.match(arg('prompt'), /SHOT 1 \(0–6\.5s\)/);
+  assert.match(arg('prompt'), /SHOT 1 \(0–6\.3s\)/);
   assert.match(arg('prompt'), /Avoid: lip sync/);
   assert.match(arg('prompt'), /<<<E-Pip>>> peels the banana/);
   assert.equal(i2v.inputs[0].name, 'first_image');

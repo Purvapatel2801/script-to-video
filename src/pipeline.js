@@ -7,7 +7,8 @@ import {
   parseScript, parseCast, parseStyleLocks, parseLyrics, parseOverlays, charactersInScene,
   composeVideoPrompt, fileTag, sceneRange, formatTime,
 } from './parser.js';
-import { proposeTimings, applyTiming } from './timing.js';
+import { proposeTimings } from './timing.js';
+import { retimeScene, splitScene, describeSuggestion, MAX_CLIP } from './scriptEdit.js';
 import { Generator, findId, findUrls, findHiggsJobId } from './providers.js';
 import { Sandbox } from './sandbox.js';
 import { QualityChecker } from './qc.js';
@@ -154,7 +155,7 @@ export class Pipeline {
     st.folder = p ? 'done' : 'ready';
     st.script = !p ? 'blocked' : p.script ? 'done' : 'ready';
     st.song = !p?.script ? 'blocked' : p.song?.url ? 'done' : 'ready';
-    st.timing = !p?.song?.url ? 'blocked' : p.timing?.verifiedAt ? (p.timing.proposals?.some((x) => x.changed && !x.applied && !x.dismissed) ? 'warn' : 'done') : 'ready';
+    st.timing = !p?.song?.url ? 'blocked' : p.timing?.verifiedAt ? (p.timing.proposals?.some((x) => (x.changed || x.tooLong) && !x.applied && !x.dismissed) ? 'warn' : 'done') : 'ready';
     st.scenes = !p?.script ? 'blocked' : p.scenesLoadedAt ? 'done' : 'ready';
     const sceneGate = p?.scenesLoadedAt ? null : 'blocked';
     st.imagePrompts = sceneGate || (p.imageScanAt ? (any((s) => s.lint?.image?.some((l) => l.level === 'error')) ? 'warn' : 'done') : 'ready');
@@ -225,6 +226,10 @@ export class Pipeline {
       this.p.song.duration = transcript.duration;
       this.p.song.words = transcript.words.length;
       const proposals = proposeTimings(this.p.draftScenes, transcript);
+      for (const prop of proposals) {
+        prop.tooLong = prop.new.duration > MAX_CLIP + 0.05;
+        prop.summary = describeSuggestion(prop, this.p.draftScenes.find((d) => d.id === prop.id));
+      }
       const scriptEnd = Math.max(0, ...proposals.map((x) => x.old?.end || 0));
       this.p.timing = {
         status: 'done', verifiedAt: Date.now(), proposals, songDuration: transcript.duration, scriptEnd,
@@ -235,19 +240,56 @@ export class Pipeline {
     });
   }
 
+  // Applies timing suggestions: re-times and/or splits scenes in the script .md, then re-reads it so the
+  // image/video prompts everywhere in the app come from the updated file.
   applyTimings(ids) {
+    this.need(this.p?.timing?.proposals, 'Run the timing verification first.');
+    const file = this.p.script.file;
+    let md = fs.readFileSync(file, 'utf8');
+    const backup = file.replace(/\.(md|markdown|txt)$/i, '') + '.before-timing.md';
+    if (!fs.existsSync(backup)) fs.writeFileSync(backup, md);
     const set = new Set(ids);
+    const done = [];
+    const errors = [];
     for (const prop of this.p.timing.proposals) {
-      if (!set.has(prop.id)) continue;
-      const s = this.p.draftScenes.find((x) => x.id === prop.id);
-      Object.assign(s, applyTiming(s, prop));
-      prop.applied = true;
-      // Keep already-loaded scenes in sync too.
-      const live = this.p.scenes.find((x) => x.id === prop.id);
-      if (live) Object.assign(live, { timecode: s.timecode, duration: s.duration, videoPrompt: s.videoPrompt });
+      if (!set.has(prop.id) || prop.applied) continue;
+      try {
+        if (prop.changed) md = retimeScene(md, prop.number, prop.old, prop.new);
+        if (prop.new.duration > MAX_CLIP + 0.05) {
+          const r = splitScene(md, prop.number, prop.new);
+          md = r.md;
+          prop.splitInto = r.parts.map((x) => x.number);
+        }
+        prop.applied = true;
+        prop.appliedAt = Date.now();
+        done.push(prop.splitInto ? `${prop.number} → ${prop.splitInto.join(' + ')}` : prop.number);
+      } catch (err) { errors.push(`Scene ${prop.number}: ${err.message}`); }
     }
-    this.log(`Applied ${set.size} timing update(s) — SHOT windows re-timed in the video prompts.`);
-    this.save();
+    fs.writeFileSync(file, md);
+    // Also update the .md the person loaded from this computer (Option 1), keeping a one-time backup.
+    const src = this.p.script.source;
+    if (src?.type === 'file' && src.originalFile && path.resolve(src.originalFile) !== path.resolve(file) && fs.existsSync(src.originalFile)) {
+      const ob = src.originalFile.replace(/\.(md|markdown|txt)$/i, '') + '.before-timing.md';
+      if (!fs.existsSync(ob)) fs.copyFileSync(src.originalFile, ob);
+      fs.writeFileSync(src.originalFile, md);
+      this.p.script.originalUpdatedAt = Date.now();
+    }
+    this.p.timing.lastApply = { at: Date.now(), done, errors, backup };
+    this.log(`Timing applied to ${done.length} scene(s): ${done.join(', ') || 'none'}. Script updated: ${file}${errors.length ? ` — problems: ${errors.join('; ')}` : ''}`);
+    this.reparseScript();
+    if (errors.length) throw new Error(errors.join('\n'));
+  }
+
+  // Re-reads the script .md after an in-app edit, keeping song, timing, characters and generated assets.
+  reparseScript() {
+    const md = fs.readFileSync(this.p.script.file, 'utf8');
+    const parsed = parseScript(md);
+    const lyrics = parseLyrics(md);
+    this.p.script = { ...this.p.script, title: parsed.title, sharedNegative: parsed.sharedNegative, ...parseStyleLocks(md), reparsedAt: Date.now() };
+    this.p.cast = parseCast(md);
+    this.p.draftScenes = parsed.scenes.map((s) => ({ ...s, lyrics: s.lyrics || lyrics[s.number] || '' }));
+    if (this.p.scenesLoadedAt) this.loadScenes();
+    else this.save();
   }
 
   dismissTiming(id) {
