@@ -51,6 +51,7 @@ export const PIPELINE_DEFAULTS = {
   ...IMAGE_DEFAULTS,
   clipModel: 'kling-video-v3_0',
   clipResolution: '720p',
+  clipAspect: '16:9', // YouTube landscape
   multiShot: true,
   clipAudio: false,
   autoQc: true,
@@ -623,6 +624,8 @@ export class Pipeline {
           { name: 'prompt', value: this.withElementRefs(basePrompt, elements) },
           { name: 'duration', value: String(this.clipDuration(s)) },
           { name: 'resolution', value: settings.clipResolution },
+          // kling-video-v3_0 follows the first frame's shape (scene images are 16:9); omni takes an explicit ratio.
+          ...(/omni/.test(settings.clipModel) ? [{ name: 'aspect_ratio', value: settings.clipAspect }] : []),
           { name: 'prefer_multi_shots', value: String(!!settings.multiShot) },
           { name: 'enable_audio', value: String(!!settings.clipAudio) },
         ];
@@ -671,7 +674,9 @@ export class Pipeline {
     this.touch();
     try {
       if (!s.clip.hfUrl) s.clip.hfUrl = (await this.sandbox.uploadLocal(s.clip.file)).url;
-      const [w, h] = settings.clipResolution === '1080p' ? [1920, 1080] : [1280, 720];
+      const long = settings.clipResolution === '1080p' ? 1920 : 1280;
+      const short = settings.clipResolution === '1080p' ? 1080 : 720;
+      const [w, h] = settings.clipAspect === '9:16' ? [short, long] : settings.clipAspect === '1:1' ? [short, short] : [long, short];
       const { tech, sheets } = await this.sandbox.clipQc(s.clip.hfUrl, s.clip.duration || this.clipDuration(s), w, h, (step) => { s.clip.qcStep = step; this.touch(); });
       s.clip.qcStep = 'AI frame review';
       this.touch();

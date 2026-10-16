@@ -183,6 +183,7 @@ test('defaults: Higgsfield gpt_image_2_5 sunburst images with sheet references; 
   assert.deepEqual(imageParams({ ...PIPELINE_DEFAULTS, imageModel: 'seedream_v4_5' }), { model: 'seedream_v4_5', aspect_ratio: '16:9', quality: 'high' });
   assert.ok(!('imageProvider' in PIPELINE_DEFAULTS) && !('charSheetModel' in PIPELINE_DEFAULTS) && !('sceneImageModel' in PIPELINE_DEFAULTS));
   assert.equal(PIPELINE_DEFAULTS.clipResolution, '720p');
+  assert.equal(PIPELINE_DEFAULTS.clipAspect, '16:9');
   assert.equal(PIPELINE_DEFAULTS.multiShot, true);
 
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hf-'));

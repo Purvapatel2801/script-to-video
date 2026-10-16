@@ -69,7 +69,7 @@ The Little Hop Kids template works as-is, including Claude Docs' Markdown export
 | QC model | `claude-opus-5-5`, effort `high` |
 | Auto QC + regenerate | on, 2 retries |
 | Character sheets + scene images | Higgsfield. Defaults: model **gpt_image_2_5**, variant **sunburst**, **16:9**, **2k**, quality high — changeable in Settings → Images (Reset to defaults restores them) |
-| Clip model | Kling AI `kling-video-v3_0`, **720p**, **multi-shot camera on**, no audio (the song is the soundtrack) |
+| Clip model | Kling AI `kling-video-v3_0`, **16:9** (YouTube), **720p**, **multi-shot camera on**, no audio (the song is the soundtrack) |
 | Final render | 1920×1080, -14 LUFS, -1 dBTP |
 
 QC requests turn on Anthropic's server-side refusal fallback (`fallbacks: "default"`). If Claude declines a review, the item is marked for human review instead of being counted as passed or failed.

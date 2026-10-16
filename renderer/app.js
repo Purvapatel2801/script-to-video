@@ -360,7 +360,7 @@ const VIEWS = {
     if (needScenes()) return needScenes();
     const ready = p.scenes.filter((s) => s.imageApproved && s.clip?.status !== 'done' && s.clip?.status !== 'running');
     return [
-      ...header('12 · Generate clips', `Kling ${S.settings.clipModel} at ${S.settings.clipResolution}${S.settings.multiShot ? ' with multi-shot camera' : ''}: the approved image is the first frame, character elements are bound, SHOT beats drive the cuts.`),
+      ...header('12 · Generate clips', `Kling ${S.settings.clipModel} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot ? ' with multi-shot camera' : ''}: the approved image is the first frame, character elements are bound, SHOT beats drive the cuts.`),
       h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) on Kling? This uses credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`)),
       h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.clip)),
@@ -504,7 +504,7 @@ $('#btn-settings').addEventListener('click', async () => {
   await refresh();
   const s = S.settings;
   const f = form.elements;
-  for (const k of ['imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
+  for (const k of ['imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
   for (const k of ['autoQc', 'multiShot', 'clipAudio']) f[k].checked = !!s[k];
   f.finalRes.value = `${s.finalWidth}x${s.finalHeight}`;
   f.apiKey.value = '';
@@ -538,7 +538,7 @@ $('#settings').addEventListener('close', async () => {
     imageModel: f.imageModel.value, imageVariant: f.imageVariant.value, imageAspect: f.imageAspect.value,
     imageResolution: f.imageResolution.value, imageQuality: f.imageQuality.value,
     clipModel: f.clipModel.value,
-    clipResolution: f.clipResolution.value, multiShot: f.multiShot.checked, clipAudio: f.clipAudio.checked,
+    clipResolution: f.clipResolution.value, clipAspect: f.clipAspect.value, multiShot: f.multiShot.checked, clipAudio: f.clipAudio.checked,
     batchConcurrency: Number(f.batchConcurrency.value) || 2, whisperModel: f.whisperModel.value,
     finalWidth: fw, finalHeight: fh, lufs: Number(f.lufs.value), truePeak: Number(f.truePeak.value),
   });
