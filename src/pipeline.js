@@ -63,7 +63,8 @@ export const PIPELINE_DEFAULTS = {
   autoQc: true,
   qcMode: 'technical', // 'technical' = free checks only (image size/shape, clip duration/resolution/black/frozen frames); 'claude' = plus Claude's visual review
   qcMaxRetries: 2,
-  autoClipQc: false, // clip QC runs only when you press it in Step 13
+  autoClipQc: false,
+  trimClipLeadIn: true, // final edit skips the still frames Kling holds at the start of a clip, so motion lands on the beat // clip QC runs only when you press it in Step 13
   autoRegenClips: false, // never re-roll a Kling clip (credits) without the user asking, unless this is turned on
   qcModel: 'claude-opus-5-5',
   qcEffort: 'high',
@@ -1194,11 +1195,13 @@ export class Pipeline {
       try {
         const clips = [];
         let cursor = 0;
+        // Where each scene's lyric is actually sung (measured in Step 4) — the final QC checks the cut against it.
+        const lyricAt = new Map((p.timing?.proposals || []).filter((x) => x.method === 'lyrics' && x.new?.start > 0).map((x) => [String(x.number), x.new.start]));
         for (const s of p.scenes) {
           if (!s.clip?.file) continue;
           const hfUrl = await this.clipHfUrl(s);
           const r = sceneRange(s);
-          clips.push({ url: hfUrl, start: r ? r.start : cursor });
+          clips.push({ url: hfUrl, start: r ? r.start : cursor, scene: String(s.number), lyric_at: lyricAt.get(String(s.number)) ?? null });
           cursor = (r ? r.start : cursor) + (s.duration || 5);
         }
         clips.sort((a, b) => a.start - b.start);
@@ -1219,7 +1222,7 @@ export class Pipeline {
         const { result, sheets } = await this.sandbox.assemble({
           song_url: p.song.url, clips, overlays,
           width: settings.finalWidth, height: settings.finalHeight, fps: 30,
-          lufs: settings.lufs, true_peak: settings.truePeak, upload,
+          lufs: settings.lufs, true_peak: settings.truePeak, upload, trim_lead: settings.trimClipLeadIn !== false,
         }, (step) => { p.final.step = step; this.touch(); });
         this.need(result.uploaded, 'The sandbox could not upload the final video.');
         await this.sandbox.confirm(upload.media_id, 'video');
@@ -1243,7 +1246,7 @@ export class Pipeline {
           });
         }
         const allPassed = result.checks.every((c) => c.pass) && (!visual || visual.pass);
-        p.final = { status: 'done', took: Math.round((Date.now() - (p.final.at || Date.now())) / 1000), file, url: upload.url, checks: result.checks, lufs: result.lufs, truePeak: result.true_peak, duration: result.duration, visual, sheets: sheetFiles, allPassed, at: Date.now() };
+        p.final = { status: 'done', timeline: result.timeline || [], took: Math.round((Date.now() - (p.final.at || Date.now())) / 1000), file, url: upload.url, checks: result.checks, lufs: result.lufs, truePeak: result.true_peak, duration: result.duration, visual, sheets: sheetFiles, allPassed, at: Date.now() };
         this.log(`Final video ready: ${file} — ${allPassed ? 'all QC checks passed' : 'some QC checks failed'}`);
       } catch (err) {
         p.final = { ...p.final, status: 'error', error: err.message };

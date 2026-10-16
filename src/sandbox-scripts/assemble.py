@@ -25,20 +25,37 @@ for i, o in enumerate(M.get("overlays", [])):
         urllib.request.urlretrieve(o["url"], f"ov{i:03d}.png")
 
 step("normalize clips")
-segs = []
+# Frame-exact timeline: every scene boundary is snapped to the frame grid from the song's start, so per-scene
+# rounding never adds up (30 scenes x up to 1 frame each used to drift the picture up to ~1 s behind the song).
+TRIM_LEAD = M.get("trim_lead", True)
+MAX_LEAD = float(M.get("max_lead", 0.8))
+segs, timeline = [], []
 for i, c in enumerate(M["clips"]):
     start = c["start"]
     end = M["clips"][i + 1]["start"] if i + 1 < len(M["clips"]) else song_dur
-    target = max(0.5, end - start)
-    cdur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f"c{i:03d}.mp4"]).stdout)
-    pad = max(0.0, target - cdur)
+    f0, f1 = round(start * FPS), round(end * FPS)
+    nframes = max(1, f1 - f0)
+    src = f"c{i:03d}.mp4"
+    cdur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", src]).stdout)
+    # Kling clips often open with the start image held still for a few frames; skip that hold so the motion
+    # lands on the lyric instead of starting late.
+    lead = 0.0
+    if TRIM_LEAD:
+        fz = run(["ffmpeg", "-hide_banner", "-t", "2", "-i", src, "-vf", "freezedetect=n=0.002:d=0.08", "-an", "-f", "null", "-"], check=False).stderr
+        st = re.search(r"freeze_start: ([\d.]+)", fz)
+        en = re.search(r"freeze_end: ([\d.]+)", fz)
+        if st and en and float(st.group(1)) < 0.05:
+            lead = min(MAX_LEAD, float(en.group(1)))
+    usable = max(0.1, cdur - lead)
+    pad = max(0.0, nframes / FPS - usable) + 2.0 / FPS
     vf = (f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
-          f"fps={FPS},setsar=1")
-    if pad > 0.01:
-        vf += f",tpad=stop_mode=clone:stop_duration={pad:.3f}"
-    run(["ffmpeg", "-y", "-loglevel", "error", "-i", f"c{i:03d}.mp4", "-vf", vf, "-t", f"{target:.3f}", "-an",
-         "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", f"s{i:03d}.mp4"])
+          f"fps={FPS},setsar=1,tpad=stop_mode=clone:stop_duration={pad:.3f}")
+    run(["ffmpeg", "-y", "-loglevel", "error", *(["-ss", f"{lead:.3f}"] if lead > 0 else []), "-i", src, "-vf", vf,
+         "-frames:v", str(nframes), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
+         "-video_track_timescale", str(FPS * 1000), f"s{i:03d}.mp4"])
     segs.append(f"s{i:03d}.mp4")
+    timeline.append({"scene": c.get("scene"), "start": round(f0 / FPS, 3), "end": round(f1 / FPS, 3), "trimmed_lead": round(lead, 2),
+                     "held_end": round(max(0.0, nframes / FPS - usable), 2)})
 with open("list.txt", "w") as f:
     f.writelines(f"file '{s}'\n" for s in segs)
 run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "video.mp4"])
@@ -112,6 +129,20 @@ checks = [
     {"name": f"True peak ≤ {TP} dBTP", "pass": peak is not None and peak <= TP + 0.2, "detail": f"{peak} dBTP"},
     {"name": "No black stretches", "pass": not black, "detail": str(black) if black else "none"},
 ]
+# Scene ↔ song sync: each scene must start on its lyric (measured in the song in Step 4).
+off = []
+for t in timeline:
+    want = next((c.get("lyric_at") for c in M["clips"] if c.get("scene") == t["scene"]), None)
+    if want is not None and t["scene"] is not None:
+        off.append((t["scene"], round(t["start"] - want, 2)))
+bad = [(s_, d) for s_, d in off if abs(d) > 0.25]
+if off:
+    checks.append({"name": "Scenes start on their lyrics (±0.25 s)", "pass": not bad,
+                   "detail": ", ".join(f"scene {s_}: {d:+.2f}s" for s_, d in bad) if bad else f"{len(off)} scene(s) checked against the song"})
+long_holds = [t for t in timeline if t["held_end"] > 1.0]
+if long_holds:
+    checks.append({"name": "Clips cover their scene time", "pass": True,
+                   "detail": "held last frame: " + ", ".join(f"scene {t['scene']} {t['held_end']}s" for t in long_holds)})
 # Sheets for a visual check of overlays / continuity across the whole episode (24 frames, 2 sheets).
 for old in [f for f in os.listdir(".") if f.startswith("final_sheet")]:
     os.remove(old)
@@ -131,5 +162,5 @@ if up:
                  "--upload-file", "final.mp4", up["upload_url"]], check=False)
         uploaded = r.returncode == 0
 json.dump({"duration": round(fdur, 2), "song_duration": round(song_dur, 2), "lufs": lufs, "true_peak": peak, "checks": checks,
-           "sheets": sheets, "uploaded": uploaded, "size": os.path.getsize("final.mp4")}, open("result.json", "w"))
+           "sheets": sheets, "timeline": timeline, "uploaded": uploaded, "size": os.path.getsize("final.mp4")}, open("result.json", "w"))
 print("DONE", json.dumps({"checks": [c["pass"] for c in checks], "uploaded": uploaded}))

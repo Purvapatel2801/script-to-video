@@ -72,6 +72,7 @@
         <legend>Song + final render (Higgsfield sandbox)</legend>
         <label>Transcription model <select name="whisperModel"><option>base</option><option>small</option><option>medium</option></select></label>
         <label>Final resolution <select name="finalRes"><option value="1920x1080">1920×1080</option><option value="1280x720">1280×720</option><option value="3840x2160">3840×2160</option></select></label>
+        <label class="check"><input name="trimClipLeadIn" type="checkbox" /> Skip the still frames at the start of each Kling clip (motion lands on the lyric)</label>
         <label>Loudness (LUFS) <input name="lufs" type="number" step="0.5" /></label>
         <label>True peak (dBTP) <input name="truePeak" type="number" step="0.1" /></label>
       </fieldset>

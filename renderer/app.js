@@ -592,6 +592,9 @@ const VIEWS = {
     if (needScenes()) return needScenes();
     const f = p.final;
     const unapproved = p.scenes.filter((s) => !s.clipApproved);
+    // Scene start times come from the script; if Step 4's measured song timings weren't applied, picture and song drift apart.
+    const timingPending = !p.timing?.verifiedAt ? 'Song timings were never verified (Step 4) — scenes are cut to the script\'s times, which may not match the song.'
+      : p.timing.proposals?.some((x) => x.changed && !x.applied && !x.dismissed) ? 'Some Step 4 timing suggestions are not applied — those scenes will start at the script\'s times, not where their lyrics are sung.' : null;
     const ov = p.overlays.map(({ check, ...o }) => ({ ...o }));
     // Spelling: Electron's spell checker on each caption's words (cast names and accepted words are skipped).
     const problems = p.overlays.map((o) => o.check ? { misspelled: window.spell ? window.spell.misspelled(o.check.words) : [], typos: o.check.typos } : null);
@@ -620,10 +623,11 @@ const VIEWS = {
         h('div.row', { class: 'mt' },
           h('button', { onclick: () => { ov.push({ type: 'text', text: 'New caption', start: 0, end: 3, position: 'bottom' }); save(); } }, '+ Text overlay'),
           h('button', { onclick: () => call('overlay:image') }, '+ Logo / image overlay'))),
+      timingPending ? h('div.box.warn', `⚠ ${timingPending} `, h('button.link', { onclick: () => { current = 'timing'; render(); } }, 'Open Step 4')) : null,
       flagged ? h('div.box.warn', `⚠ ${flagged} overlay caption(s) may have spelling mistakes — fix them above, or click “it’s correct” for names and song words. Overlays are burned into the video exactly as typed.`)
         : p.overlays.some((o) => o.type !== 'image') ? h('div.small.ok', '✓ Overlay spelling checked') : null,
       h('div.toolbar',
-        h('button.primary', { disabled: busy('final') || !p.song?.url, onclick: () => (!flagged || confirm(`${flagged} overlay caption(s) may have spelling mistakes. Render anyway?`)) && call('final:assemble', false) }, f?.status === 'done' ? 'Re-render final video' : 'Render final video'),
+        h('button.primary', { disabled: busy('final') || !p.song?.url, onclick: () => (!timingPending || confirm(`${timingPending}\n\nRender anyway?`)) && (!flagged || confirm(`${flagged} overlay caption(s) may have spelling mistakes. Render anyway?`)) && call('final:assemble', false) }, f?.status === 'done' ? 'Re-render final video' : 'Render final video'),
         unapproved.length ? h('span.warn', `Not approved: scenes ${unapproved.map((s) => s.number).join(', ')}`) : null,
         unapproved.length ? h('button.bad', { onclick: () => confirm('Render with unapproved clips? Scenes without a clip are skipped.') && call('final:assemble', true) }, 'Render anyway') : null,
         f?.status === 'running' && h('span.status.running', '⏱ ', timer(f.at), ` · Working: ${f.step}…`),
@@ -632,6 +636,9 @@ const VIEWS = {
         h('h3', f.allPassed ? h('span.ok', '✓ Final video passed all QC checks') : h('span.err', '✗ Some QC checks failed')),
         h('table', f.checks.map((c) => h('tr', h('td', c.pass ? h('span.ok', '✓') : h('span.err', '✗')), h('td', c.name), h('td.muted', c.detail)))),
         f.visual && [h('div', { class: 'mt' }, h(`span.pill.${f.visual.pass ? 'ok' : 'err'}`, `AI review ${f.visual.pass ? 'pass' : 'fail'} · ${f.visual.score}`), ' ', f.visual.summary), issues(f.visual)],
+        f.timeline?.length ? h('details', { class: 'mt' }, h('summary', 'Scene timeline in the final video'),
+          h('table', h('tr', h('th', 'Scene'), h('th', 'Starts'), h('th', 'Ends'), h('th', 'Still lead-in skipped'), h('th', 'Last frame held')),
+            f.timeline.map((t) => h('tr', h('td', t.scene), h('td', fmt(t.start)), h('td', fmt(t.end)), h('td', t.trimmed_lead ? `${t.trimmed_lead}s` : '—'), h('td', t.held_end > 0.05 ? `${t.held_end}s` : '—'))))) : null,
         h('div.media', { class: 'mt' }, vid(f.file)),
         h('div.row', { class: 'mt' }, h('button.primary', { onclick: () => { current = 'preview'; render(); } }, 'Next: Preview & download →'), h('button', { onclick: () => call('open:show', f.file) }, 'Show in folder'), h('span.small.muted', f.file))),
     ];
@@ -663,7 +670,7 @@ $('#btn-settings').addEventListener('click', async () => {
   const s = S.settings;
   const f = form.elements;
   for (const k of ['qcMode', 'continuationStart', 'imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
-  for (const k of ['autoQc', 'autoClipQc', 'autoRegenClips', 'multiShot', 'clipAudio', 'bindKlingElements']) f[k].checked = !!s[k];
+  for (const k of ['autoQc', 'trimClipLeadIn', 'autoClipQc', 'autoRegenClips', 'multiShot', 'clipAudio', 'bindKlingElements']) f[k].checked = !!s[k];
   f.finalRes.value = `${s.finalWidth}x${s.finalHeight}`;
   f.apiKey.value = '';
   f.apiKey.placeholder = S.hasApiKey ? '•••••••• saved (type to replace)' : 'sk-ant-…';
@@ -692,7 +699,7 @@ $('#settings').addEventListener('close', async () => {
   const f = form.elements;
   const [fw, fh] = f.finalRes.value.split('x').map(Number);
   await call('settings:save', {
-    qcMode: f.qcMode.value, qcModel: f.qcModel.value.trim(), qcEffort: f.qcEffort.value, qcMaxRetries: Number(f.qcMaxRetries.value) || 0, autoQc: f.autoQc.checked, autoRegenClips: f.autoRegenClips.checked, autoClipQc: f.autoClipQc.checked,
+    qcMode: f.qcMode.value, qcModel: f.qcModel.value.trim(), qcEffort: f.qcEffort.value, qcMaxRetries: Number(f.qcMaxRetries.value) || 0, autoQc: f.autoQc.checked, autoRegenClips: f.autoRegenClips.checked, autoClipQc: f.autoClipQc.checked, trimClipLeadIn: f.trimClipLeadIn.checked,
     imageModel: f.imageModel.value, imageVariant: f.imageVariant.value, imageAspect: f.imageAspect.value,
     imageResolution: f.imageResolution.value, imageQuality: f.imageQuality.value,
     clipModel: f.clipModel.value,
