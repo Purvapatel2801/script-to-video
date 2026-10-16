@@ -89,6 +89,10 @@ const needProject = () => (!P() ? [h('div.empty', 'Create or open an episode fol
 const needScenes = () => needProject() || (!P().scenesLoadedAt ? [h('div.empty', 'Load the scenes first (step 5).')] : null);
 // The panel is rebuilt whenever the project changes (e.g. every progress tick of another clip). Re-using the same
 // <video>/<img> element for the same file keeps playback position and avoids reloading/flicker.
+// Only one clip plays at a time: starting one pauses the others.
+document.addEventListener('play', (e) => {
+  for (const v of document.querySelectorAll('video')) if (v !== e.target && !v.paused) v.pause();
+}, true);
 const mediaCache = new Map();
 let renderPass = 0;
 const keep = (key, make) => {
