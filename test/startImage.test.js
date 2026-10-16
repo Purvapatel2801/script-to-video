@@ -207,3 +207,24 @@ test('Auto-fix on a technically failed clip regenerates it (no re-check, current
   assert.equal(calls.filter((c) => c.tool === 'image_to_video').length, 2, 'v2 made on request');
   assert.equal(a.clip.attempt, 2);
 });
+
+test('re-QC does not upload the same clip to Higgsfield again (also after switching versions)', async () => {
+  const { pl } = setup({ qcMode: 'technical' });
+  let uploads = 0;
+  pl.sandbox.uploadLocal = async (f) => { uploads++; return { url: `https://hf/${uploads}.mp4` }; };
+  pl.sandbox.clipQc = async () => ({ tech: { problems: [], notes: [], sheets: [], cuts: [] }, sheets: [] });
+  const a = pl.findScene('8A');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await pl.generateClip(a.id);
+  await pl.clipQc(a.id);
+  await pl.clipQc(a.id);
+  assert.equal(uploads, 1);
+  await pl.generateClip(a.id);
+  await pl.clipQc(a.id);
+  assert.equal(uploads, 2, 'v2 is a new file');
+  pl.useClipAttempt(a.id, 1);
+  await pl.clipQc(a.id);
+  assert.equal(uploads, 2, 'v1 already in Higgsfield');
+  assert.equal(a.clip.hfUrl, 'https://hf/1.mp4');
+});

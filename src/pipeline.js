@@ -832,8 +832,7 @@ export class Pipeline {
       if (s.startFrame?.fromClip !== src.clip.file || !fs.existsSync(s.startFrame.file)) {
         s.clip.detail = `taking the last frame of Scene ${src.number}'s clip`;
         this.touch();
-        if (!src.clip.hfUrl) src.clip.hfUrl = (await this.sandbox.uploadLocal(src.clip.file)).url;
-        const { url } = await this.sandbox.lastFrame(src.clip.hfUrl);
+        const { url } = await this.sandbox.lastFrame(await this.clipHfUrl(src));
         const file = await this.download(url, this.sub('images', `${fileTag(s)}_start_from_${fileTag(src)}_lastframe.png`));
         s.startFrame = { file, fromClip: src.clip.file, provider: 'local', at: Date.now() };
       }
@@ -1080,11 +1079,12 @@ export class Pipeline {
     s.clip.qcStep = 'uploading to Higgsfield sandbox';
     this.touch();
     try {
-      if (!s.clip.hfUrl) s.clip.hfUrl = (await this.sandbox.uploadLocal(s.clip.file)).url;
+      if (this.knownHfUrl(s)) { s.clip.qcStep = 'using the copy already in Higgsfield'; this.touch(); }
+      const hfUrl = await this.clipHfUrl(s);
       const long = settings.clipResolution === '1080p' ? 1920 : 1280;
       const short = settings.clipResolution === '1080p' ? 1080 : 720;
       const [w, h] = settings.clipAspect === '9:16' ? [short, long] : settings.clipAspect === '1:1' ? [short, short] : [long, short];
-      const { tech, sheets } = await this.sandbox.clipQc(s.clip.hfUrl, s.clip.duration || this.clipDuration(s), w, h, (step) => { s.clip.qcStep = step; this.touch(); });
+      const { tech, sheets } = await this.sandbox.clipQc(hfUrl, s.clip.duration || this.clipDuration(s), w, h, (step) => { s.clip.qcStep = step; this.touch(); });
       const sheetFiles = sheets.map((im, i) => {
         const f = this.sub('qc', `${fileTag(s)}_clip_v${s.clip.attempt}_sheet${i + 1}.jpg`);
         fs.writeFileSync(f, Buffer.from(im.base64, 'base64'));
@@ -1134,11 +1134,30 @@ export class Pipeline {
     this.save();
   }
 
+  // Higgsfield copy of a scene's current clip: uploaded once per clip file and remembered on the clip and its
+  // version entry, so QC / re-QC / last frame / final render never upload the same file again.
+  knownHfUrl(s) {
+    if (s.clip?.hfUrl) return s.clip.hfUrl;
+    return (s.clipAttempts || []).find((a) => a.file === s.clip?.file && a.hfUrl)?.hfUrl || null;
+  }
+
+  async clipHfUrl(s) {
+    let url = this.knownHfUrl(s);
+    if (!url) {
+      this.log(`Scene ${s.number}: uploading the clip to Higgsfield (once)`);
+      url = (await this.sandbox.uploadLocal(s.clip.file)).url;
+    }
+    s.clip.hfUrl = url;
+    const a = (s.clipAttempts || []).find((x) => x.file === s.clip.file);
+    if (a) a.hfUrl = url;
+    return url;
+  }
+
   useClipAttempt(id, n) {
     const s = this.scene(id);
     const a = s.clipAttempts.find((x) => x.n === n);
     this.need(a, 'Unknown attempt');
-    s.clip = { status: 'done', provider: 'kling', url: a.url, file: a.file, prompt: a.prompt, at: a.at, attempt: n, duration: this.clipDuration(s) };
+    s.clip = { status: 'done', provider: 'kling', url: a.url, file: a.file, prompt: a.prompt, at: a.at, attempt: n, duration: this.clipDuration(s), hfUrl: a.hfUrl };
     s.clipApproved = false;
     this.save();
   }
@@ -1177,9 +1196,9 @@ export class Pipeline {
         let cursor = 0;
         for (const s of p.scenes) {
           if (!s.clip?.file) continue;
-          if (!s.clip.hfUrl) s.clip.hfUrl = (await this.sandbox.uploadLocal(s.clip.file)).url;
+          const hfUrl = await this.clipHfUrl(s);
           const r = sceneRange(s);
-          clips.push({ url: s.clip.hfUrl, start: r ? r.start : cursor });
+          clips.push({ url: hfUrl, start: r ? r.start : cursor });
           cursor = (r ? r.start : cursor) + (s.duration || 5);
         }
         clips.sort((a, b) => a.start - b.start);

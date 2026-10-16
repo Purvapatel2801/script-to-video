@@ -2,8 +2,18 @@
 import json, os, re, subprocess, sys, urllib.request
 url, outdir, exp_dur, exp_w, exp_h = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 os.makedirs(outdir, exist_ok=True)
+# Re-QC of the same clip reuses the copy already downloaded into the sandbox (keyed by its Higgsfield URL).
+import hashlib, shutil
+cache = os.path.join("/home/user/stv/cache", hashlib.sha1(url.encode()).hexdigest() + ".mp4")
+os.makedirs(os.path.dirname(cache), exist_ok=True)
 clip = os.path.join(outdir, "clip.mp4")
-urllib.request.urlretrieve(url, clip)
+if os.path.exists(cache) and os.path.getsize(cache) > 0:
+    print("STEP reusing the clip already in the sandbox", flush=True)
+else:
+    print("STEP downloading clip into the sandbox", flush=True)
+    urllib.request.urlretrieve(url, cache + ".part")
+    os.replace(cache + ".part", cache)
+shutil.copyfile(cache, clip)
 
 def run(args):
     return subprocess.run(args, capture_output=True, text=True)
