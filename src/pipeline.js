@@ -13,6 +13,7 @@ import { matchElement, normalizeElement, ELEMENT_PLACEHOLDER_MODELS } from './el
 import { Generator, findId, findUrls, findHiggsJobId } from './providers.js';
 import { Sandbox } from './sandbox.js';
 import { QualityChecker } from './qc.js';
+import { technicalImageCheck } from './imageInfo.js';
 
 export const STEPS = [
   { key: 'folder', title: 'Create video folder' },
@@ -59,6 +60,7 @@ export const PIPELINE_DEFAULTS = {
   multiShot: true,
   clipAudio: false,
   autoQc: true,
+  qcMode: 'technical', // 'technical' = free checks only (image size/shape, clip duration/resolution/black/frozen frames); 'claude' = plus Claude's visual review
   qcMaxRetries: 2,
   qcModel: 'claude-opus-5-5',
   qcEffort: 'high',
@@ -169,6 +171,9 @@ export class Pipeline {
     this.touch();
     try { return await fn(); } finally { this.busy.delete(key); this.save(); }
   }
+
+  // Claude's visual review runs only in 'claude' QC mode with an API key; otherwise QC is technical-only (free).
+  useClaude() { return this.getSettings().qcMode === 'claude' && !!this.getApiKey(); }
 
   gen() { return new Generator(this.hub, { pollSeconds: 6, timeoutMinutes: 25 }, this.log); }
   qc() {
@@ -780,7 +785,7 @@ export class Pipeline {
         this.log(`Scene ${s.number}: image failed — ${err.message}`);
         return;
       }
-      if (auto && settings.autoQc && this.getApiKey()) await this.#imageQcAndFix(s);
+      if (auto && settings.autoQc) await this.#imageQcAndFix(s);
     });
   }
 
@@ -800,10 +805,13 @@ export class Pipeline {
     s.image.qcStatus = 'running';
     this.touch();
     try {
+      const settings = this.getSettings();
+      const tech = technicalImageCheck(s.image.file, { aspect: settings.imageAspect, resolution: settings.imageResolution });
       const chars = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c?.sheet?.files?.[0])
         .map((c) => ({ name: c.name, file: c.sheet.files[0] }));
-      const verdict = await this.qc().checkImage({ scene: { ...s, imagePrompt: s.image.prompt || s.imagePrompt }, image: { file: s.image.file }, characters: chars });
-      s.image.qc = { ...verdict, at: Date.now() };
+      const verdict = !this.useClaude() ? tech : await this.qc().checkImage({ scene: { ...s, imagePrompt: s.image.prompt || s.imagePrompt }, image: { file: s.image.file }, characters: chars });
+      if (verdict !== tech && !tech.pass) { verdict.pass = false; verdict.issues = [...tech.issues, ...(verdict.issues || [])]; }
+      s.image.qc = { ...verdict, mode: verdict === tech ? 'technical' : 'claude', at: Date.now() };
       s.image.qcStatus = verdict.pass ? 'pass' : 'fail';
       fs.writeFileSync(this.sub('qc', `${fileTag(s)}_image_v${s.image.attempt}.json`), JSON.stringify(verdict, null, 2));
       return verdict;
@@ -943,7 +951,7 @@ export class Pipeline {
         this.log(`Scene ${s.number}: clip failed — ${err.message}`);
         return;
       }
-      if (auto && settings.autoQc && this.getApiKey()) await this.#clipQcAndFix(s);
+      if (auto && settings.autoQc) await this.#clipQcAndFix(s);
     });
   }
 
@@ -971,8 +979,6 @@ export class Pipeline {
       const short = settings.clipResolution === '1080p' ? 1080 : 720;
       const [w, h] = settings.clipAspect === '9:16' ? [short, long] : settings.clipAspect === '1:1' ? [short, short] : [long, short];
       const { tech, sheets } = await this.sandbox.clipQc(s.clip.hfUrl, s.clip.duration || this.clipDuration(s), w, h, (step) => { s.clip.qcStep = step; this.touch(); });
-      s.clip.qcStep = 'AI frame review';
-      this.touch();
       const sheetFiles = sheets.map((im, i) => {
         const f = this.sub('qc', `${fileTag(s)}_clip_v${s.clip.attempt}_sheet${i + 1}.jpg`);
         fs.writeFileSync(f, Buffer.from(im.base64, 'base64'));
@@ -980,7 +986,16 @@ export class Pipeline {
       });
       const chars = (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c?.sheet?.files?.[0])
         .map((c) => ({ name: c.name, file: c.sheet.files[0] }));
-      const verdict = await this.qc().checkClip({ scene: s, prompt: s.clip.prompt || s.videoPrompt, sheets, tech, characters: chars });
+      let verdict;
+      if (this.useClaude()) {
+        s.clip.qcStep = 'AI frame review';
+        this.touch();
+        verdict = await this.qc().checkClip({ scene: s, prompt: s.clip.prompt || s.videoPrompt, sheets, tech, characters: chars });
+        verdict.mode = 'claude';
+      } else {
+        verdict = { pass: true, mode: 'technical', score: tech.problems?.length ? 0 : 100, issues: [], fix_prompt: null,
+          summary: tech.problems?.length ? `Technical check failed: ${tech.problems[0]}` : 'Technical check passed: duration, resolution, no black or frozen frames. Look through the frame sheets yourself before approving.' };
+      }
       if (tech.problems?.length) {
         verdict.pass = false;
         verdict.issues = [...tech.problems.map((p) => ({ severity: 'major', category: 'motion_artifact', description: `Technical: ${p}`, frame: '' })), ...verdict.issues];
@@ -1086,7 +1101,7 @@ export class Pipeline {
           return f;
         });
         let visual = null;
-        if (this.getApiKey() && sheets.length) {
+        if (this.useClaude() && sheets.length) {
           p.final.step = 'AI review of the full episode';
           this.touch();
           const overlayText = p.overlays.map((o) => `${o.type === 'image' ? '[logo/image]' : `"${o.text}"`} ${formatTime(+o.start)}–${formatTime(+o.end)} at ${o.position}`).join('\n') || 'none';

@@ -29,6 +29,7 @@ let pendingRender = false;
 const fileUrl = (p) => 'file://' + (p.startsWith('/') ? '' : '/') + encodeURI(p.replace(/\\/g, '/')).replace(/#/g, '%23');
 const call = async (ch, ...a) => { try { return await studio.call(ch, ...a); } catch (e) { toast(e.message); throw e; } };
 const P = () => S.project;
+const claudeQc = () => S.settings.qcMode === 'claude';
 const fmt = (sec) => (sec == null ? '—' : `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`);
 const busy = (key) => !!P()?.busy?.[key];
 
@@ -69,8 +70,10 @@ function renderChrome() {
       b.disabled = !!s.connected;
     }
   }
-  $('#qc-chip').classList.toggle('connected', !!S.hasApiKey);
-  $('#qc-chip').title = S.hasApiKey ? 'Anthropic API key set' : 'Add an Anthropic API key in Settings for AI QC';
+  const claudeQc = S.settings.qcMode === 'claude';
+  $('#qc-chip').classList.toggle('connected', !claudeQc || !!S.hasApiKey);
+  $('#qc-chip').lastChild.textContent = claudeQc ? 'AI QC' : 'Tech QC';
+  $('#qc-chip').title = !claudeQc ? 'QC mode: Technical only (free) — change in Settings' : S.hasApiKey ? 'QC mode: Claude — Anthropic API key set' : 'QC mode: Claude — add an Anthropic API key in Settings';
   const steps = p?.steps || { folder: 'ready' };
   $('#stepper').replaceChildren(...S.steps.map((st, i) => h(`button.step.s-${steps[st.key] || 'blocked'}${current === st.key ? '.active' : ''}`,
     { onclick: () => { current = st.key; render(); } },
@@ -100,7 +103,8 @@ const qcPill = (job) => {
   if (job.qcStatus === 'running') return h('span.pill.run', `QC… ${job.qcStep || ''}`);
   if (job.qcStatus === 'error') return h('span.pill.err', 'QC error');
   if (!job.qc) return h('span.pill', 'Not checked');
-  return h(`span.pill.${job.qc.pass ? 'ok' : 'err'}`, `${job.qc.pass ? 'QC pass' : 'QC fail'} · ${job.qc.score}`);
+  const tech = job.qc.mode === 'technical' || job.qc.tech === true;
+  return h(`span.pill.${job.qc.pass ? 'ok' : 'err'}`, tech ? `Tech ${job.qc.pass ? 'pass' : 'fail'}` : `${job.qc.pass ? 'QC pass' : 'QC fail'} · ${job.qc.score}`);
 };
 const issues = (qc) => qc?.issues?.length ? h('ul.issues', qc.issues.map((i) => h(`li.${i.severity}`, `[${i.severity}] ${i.frame ? `${i.frame} — ` : ''}${i.description}`))) : null;
 const sceneTitle = (s, right) => h('header', h('h3', h('span.num', `Scene ${s.number}`), ` — ${s.name}`), h('span.right.muted', right ?? `${s.timecode || ''} · ${s.duration ?? '?'}s`));
@@ -337,7 +341,7 @@ const VIEWS = {
     const missing = p.scenes.filter((s) => !s.startImage && s.image?.status !== 'done' && s.image?.status !== 'running');
     const first = p.scenes[0];
     return [
-      ...header('8 · Generate scene images', `${['Higgsfield', S.settings.imageModel, S.settings.imageModel === 'gpt_image_2_5' ? S.settings.imageVariant : null, S.settings.imageAspect, S.settings.imageResolution].filter(Boolean).join(' · ')} makes each keyframe, with the scene\'s approved character sheets as image references. With auto-QC on, every image is checked by Claude and regenerated with a corrected prompt if it fails.`),
+      ...header('8 · Generate scene images', `${['Higgsfield', S.settings.imageModel, S.settings.imageModel === 'gpt_image_2_5' ? S.settings.imageVariant : null, S.settings.imageAspect, S.settings.imageResolution].filter(Boolean).join(' · ')} makes each keyframe, with the scene\'s approved character sheets as image references. ${S.settings.qcMode === 'claude' ? 'With auto-QC on, every image is checked by Claude and regenerated with a corrected prompt if it fails.' : 'With auto-QC on, every image gets the free technical check (size, shape, not blank) and is regenerated if it fails.'}`),
       h('div.toolbar',
         h('button.primary', { disabled: !first || busy(`image:${first?.id}`), onclick: () => call('image:generate', first.id) }, `Generate Scene ${first?.number} first`),
         h('button', { disabled: !missing.length, onclick: () => {
@@ -364,11 +368,13 @@ const VIEWS = {
     const done = p.scenes.filter((s) => !s.startImage && s.image?.status === 'done');
     const failing = done.filter((s) => s.image.qc && !s.image.qc.pass);
     return [
-      ...header('9 · Image QC', 'Claude compares each image with its Image Prompt and the character reference sheets: character match, extra/missing subjects, text, anatomy, framing, props, closed mouths, style and safety.'),
-      !S.hasApiKey && h('div.box.warn', 'Add your Anthropic API key in Settings to run AI QC.'),
+      ...header('9 · Image QC', claudeQc()
+        ? 'Claude compares each image with its Image Prompt and the character reference sheets: character match, extra/missing subjects, text, anatomy, framing, props, closed mouths, style and safety.'
+        : 'Technical only (free): each image is checked for a readable file, the right aspect ratio, the right size and a non-blank picture. Character match, anatomy and text are for you to check by eye in Step 10. Switch QC mode to Claude in Settings for a full visual review.'),
+      claudeQc() && !S.hasApiKey && h('div.box.warn', 'QC mode is Claude: add your Anthropic API key in Settings, or switch QC mode to Technical only.'),
       h('div.toolbar',
-        h('button.primary', { disabled: !done.length || !S.hasApiKey, onclick: () => call('images:qc', done.filter((s) => !s.image.qc).map((s) => s.id), false) }, 'QC unchecked images'),
-        h('button', { disabled: !failing.length, onclick: () => confirm(`Regenerate ${failing.length} failing image(s) with corrected prompts?`) && call('images:qc', failing.map((s) => s.id), true) }, `Auto-fix failing (${failing.length})`)),
+        h('button.primary', { disabled: !done.length || (claudeQc() && !S.hasApiKey), onclick: () => call('images:qc', done.filter((s) => !s.image.qc).map((s) => s.id), false) }, 'QC unchecked images'),
+        h('button', { disabled: !failing.length, onclick: () => confirm(`Regenerate ${failing.length} failing image(s)${claudeQc() ? ' with corrected prompts' : ''}?`) && call('images:qc', failing.map((s) => s.id), true) }, `Auto-fix failing (${failing.length})`)),
       h('div.grid', done.map((s) => h(`div.card${s.image.qc ? (s.image.qc.pass ? '.approved' : '.failed') : ''}`,
         sceneTitle(s, qcPill(s.image)),
         h('div.media', img(s.image.file)),
@@ -443,10 +449,12 @@ const VIEWS = {
     const done = p.scenes.filter((s) => s.clip?.status === 'done');
     const failing = done.filter((s) => s.clip.qc && !s.clip.qc.pass);
     return [
-      ...header('13 · Clip QC — frame by frame', 'Each clip is uploaded to the Higgsfield sandbox. Every frame is scanned for black, frozen and cut frames, and 48 timestamped frames are reviewed by Claude for character drift, morphing, extra limbs, lip movement, text and missing SHOT beats.'),
-      !S.hasApiKey && h('div.box.warn', 'Add your Anthropic API key in Settings to run AI QC.'),
+      ...header('13 · Clip QC — frame by frame', claudeQc()
+        ? 'Each clip is uploaded to the Higgsfield sandbox. Every frame is scanned for black, frozen and cut frames, and 48 timestamped frames are reviewed by Claude for character drift, morphing, extra limbs, lip movement, text and missing SHOT beats.'
+        : 'Technical only (free): the Higgsfield sandbox checks every frame for duration, resolution, black and frozen frames, and makes frame sheets (48 timestamped frames). Open “Frame sheets” on each card to spot character drift, extra limbs or text yourself.'),
+      claudeQc() && !S.hasApiKey && h('div.box.warn', 'QC mode is Claude: add your Anthropic API key in Settings, or switch QC mode to Technical only.'),
       h('div.toolbar',
-        h('button.primary', { disabled: !done.length || !S.hasApiKey, onclick: () => call('clips:qc', done.filter((s) => !s.clip.qc).map((s) => s.id), false) }, 'QC unchecked clips'),
+        h('button.primary', { disabled: !done.length || (claudeQc() && !S.hasApiKey), onclick: () => call('clips:qc', done.filter((s) => !s.clip.qc).map((s) => s.id), false) }, 'QC unchecked clips'),
         h('button', { disabled: !failing.length, onclick: () => confirm(`Regenerate ${failing.length} failing clip(s)?`) && call('clips:qc', failing.map((s) => s.id), true) }, `Auto-fix failing (${failing.length})`)),
       h('div.grid', done.map((s) => h(`div.card${s.clip.qc ? (s.clip.qc.pass ? '.approved' : '.failed') : ''}`,
         sceneTitle(s, qcPill(s.clip)),
@@ -571,7 +579,7 @@ $('#btn-settings').addEventListener('click', async () => {
   await refresh();
   const s = S.settings;
   const f = form.elements;
-  for (const k of ['continuationStart', 'imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
+  for (const k of ['qcMode', 'continuationStart', 'imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
   for (const k of ['autoQc', 'multiShot', 'clipAudio', 'bindKlingElements']) f[k].checked = !!s[k];
   f.finalRes.value = `${s.finalWidth}x${s.finalHeight}`;
   f.apiKey.value = '';
@@ -601,7 +609,7 @@ $('#settings').addEventListener('close', async () => {
   const f = form.elements;
   const [fw, fh] = f.finalRes.value.split('x').map(Number);
   await call('settings:save', {
-    qcModel: f.qcModel.value.trim(), qcEffort: f.qcEffort.value, qcMaxRetries: Number(f.qcMaxRetries.value) || 0, autoQc: f.autoQc.checked,
+    qcMode: f.qcMode.value, qcModel: f.qcModel.value.trim(), qcEffort: f.qcEffort.value, qcMaxRetries: Number(f.qcMaxRetries.value) || 0, autoQc: f.autoQc.checked,
     imageModel: f.imageModel.value, imageVariant: f.imageVariant.value, imageAspect: f.imageAspect.value,
     imageResolution: f.imageResolution.value, imageQuality: f.imageQuality.value,
     clipModel: f.clipModel.value,

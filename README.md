@@ -83,7 +83,8 @@ A scene can say where its first frame comes from instead of having its own Image
 
 | Setting | Default |
 |---|---|
-| QC model | `claude-opus-5-5`, effort `high` |
+| QC mode | **Technical only (free)**: image size/shape/blank checks; clip duration, resolution, black and frozen frames in the Higgsfield sandbox, plus frame sheets for you to review. No API key needed. Switch to **Claude visual review** for AI checks |
+| QC model (Claude mode) | `claude-opus-5-5`, effort `high` |
 | Auto QC + regenerate | on, 2 retries |
 | Character sheets + scene images | Higgsfield. Defaults: model **gpt_image_2_5**, variant **sunburst**, **16:9**, **2k**, quality high — changeable in Settings → Images (Reset to defaults restores them) |
 | Clip model | Kling AI `kling-video-v3_0`, **16:9** (YouTube), **720p**, **multi-shot camera on**, no audio (the song is the soundtrack) |
