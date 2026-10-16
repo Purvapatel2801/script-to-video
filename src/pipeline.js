@@ -885,15 +885,18 @@ export class Pipeline {
   }
 
   // ---------- 9. image QC ----------
-  async #imageQcAndFix(s) {
+  // manual = the person pressed "Auto-fix" / "Regenerate with fix": use the failed result on screen (no re-check)
+  // and always regenerate. Automatic runs only re-roll on a Claude verdict, within the retry limit.
+  async #imageQcAndFix(s, { manual = false } = {}) {
     const settings = this.getSettings();
-    const verdict = await this.#runImageQc(s);
-    if (verdict.pass || verdict.refused) return;
-    // Technical-only failures are not fixed by re-rolling; leave them for the person to judge.
-    if (s.image.qc?.mode !== 'claude') { this.log(`Scene ${s.number}: image technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 9/10`); return; }
-    const tries = (s.imageAttempts || []).length;
-    if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: image still failing QC after ${tries} attempts — needs human review`); return; }
-    this.log(`Scene ${s.number}: QC failed (${verdict.summary}) — regenerating with corrected prompt`);
+    const verdict = manual && s.image.qc && !s.image.qc.pass ? s.image.qc : await this.#runImageQc(s);
+    if (verdict.pass || (verdict.refused && !manual)) return;
+    if (!manual) {
+      if (s.image.qc?.mode !== 'claude') { this.log(`Scene ${s.number}: image technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 9/10`); return; }
+      const tries = (s.imageAttempts || []).length;
+      if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: image still failing QC after ${tries} attempts — needs human review`); return; }
+    }
+    this.log(`Scene ${s.number}: QC failed (${verdict.summary}) — regenerating ${verdict.fix_prompt ? 'with the corrected prompt' : 'with the current Image Prompt'}`);
     this.busy.delete(`image:${s.id}`);
     await this.generateImage(s.id, { prompt: verdict.fix_prompt || s.imagePrompt, auto: true });
   }
@@ -924,7 +927,7 @@ export class Pipeline {
     const s = this.scene(id);
     this.need(!s.startImage, `Scene ${s.number} reuses Scene ${s.startImage?.from}'s picture — QC that scene instead.`);
     this.need(s.image?.status === 'done', `Scene ${s.number} has no image yet.`);
-    if (fix) return this.#imageQcAndFix(s);
+    if (fix) return this.#imageQcAndFix(s, { manual: true });
     return this.task(`imageqc:${id}`, `QC image ${s.number}`, () => this.#runImageQc(s));
   }
 
@@ -1054,15 +1057,18 @@ export class Pipeline {
   // ---------- 13. clip QC ----------
   async #clipQcAndFix(s, { manual = false } = {}) {
     const settings = this.getSettings();
-    const verdict = await this.#runClipQc(s, { manual });
-    if (verdict.pass || verdict.refused) return;
-    // Clips cost Kling credits: never re-roll on a technical-only result, and only re-roll on a Claude
-    // verdict when the person turned on auto-regenerate for clips (or pressed "Regenerate with fix").
-    if (verdict.mode !== 'claude') { this.log(`Scene ${s.number}: clip technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 13/14`); return; }
-    if (!manual && !settings.autoRegenClips) { this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — not regenerating automatically (Settings → Auto-regenerate clips is off). Use "Regenerate with fix" if you want a new version.`); return; }
-    const tries = (s.clipAttempts || []).length;
-    if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: clip still failing QC after ${tries} attempts — needs human review`); return; }
-    this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — regenerating`);
+    // Pressed by the person: use the failed result already on screen instead of re-checking.
+    const verdict = manual && s.clip.qc && !s.clip.qc.pass ? s.clip.qc : await this.#runClipQc(s, { manual });
+    if (verdict.pass || (verdict.refused && !manual)) return;
+    // Clips cost Kling credits: automatic runs never re-roll on a technical-only result, and only re-roll on a
+    // Claude verdict when "Auto-regenerate clips" is on. Pressing Auto-fix / Regenerate with fix always re-rolls.
+    if (!manual) {
+      if (verdict.mode !== 'claude') { this.log(`Scene ${s.number}: clip technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 13/14`); return; }
+      if (!settings.autoRegenClips) { this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — not regenerating automatically (Settings → Auto-regenerate clips is off). Use "Regenerate with fix" if you want a new version.`); return; }
+      const tries = (s.clipAttempts || []).length;
+      if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: clip still failing QC after ${tries} attempts — needs human review`); return; }
+    }
+    this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — regenerating on Kling ${verdict.fix_prompt ? "with Claude's corrected Video Prompt" : 'with the current Video Prompt'}`);
     this.busy.delete(`clip:${s.id}`);
     const fixed = verdict.fix_prompt ? composeVideoPrompt({ ...s, videoPrompt: verdict.fix_prompt }, this.p.script.sharedNegative) : undefined;
     await this.generateClip(s.id, { prompt: fixed, auto: true });

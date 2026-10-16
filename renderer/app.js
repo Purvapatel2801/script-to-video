@@ -497,7 +497,7 @@ const VIEWS = {
       claudeQc() && !S.hasApiKey && h('div.box.warn', 'QC mode is Claude: add your Anthropic API key in Settings, or switch QC mode to Technical only.'),
       h('div.toolbar',
         h('button.primary', { disabled: !done.length || (claudeQc() && !S.hasApiKey), onclick: () => call('clips:qc', done.filter((s) => !s.clip.qc).map((s) => s.id), false) }, 'QC unchecked clips'),
-        h('button', { disabled: !failing.length, onclick: () => confirm(`Regenerate ${failing.length} failing clip(s)?`) && call('clips:qc', failing.map((s) => s.id), true) }, `Auto-fix failing (${failing.length})`)),
+        h('button', { disabled: !failing.length, onclick: () => confirm(`Regenerate ${failing.length} failing clip(s) on Kling? This uses Kling credits. Clips with a corrected prompt from Claude use it; the others use their current Video Prompt (edit it in Step 11 first if needed).`) && call('clips:qc', failing.map((s) => s.id), true) }, `Auto-fix failing (${failing.length})`)),
       h('div.grid', done.map((s) => h(`div.card${s.clip.qc ? (s.clip.qc.pass ? '.approved' : '.failed') : ''}`,
         sceneTitle(s, qcPill(s.clip)),
         h('div.media', vid(s.clip.file)),
@@ -507,7 +507,11 @@ const VIEWS = {
         s.clip.qcError && h('div.status.error', s.clip.qcError),
         s.clip.qc?.sheets?.length && h('details', h('summary', `Frame sheets (${s.clip.qc.sheets.length})`), h('div.sheets', s.clip.qc.sheets.map((f) => img(f)))),
         h('div.row', h('button', { disabled: s.clip.qcStatus === 'running', onclick: () => call('clip:qc', s.id, false) }, 'Run QC'),
-          s.clip.qc && !s.clip.qc.pass && h('button.primary', { onclick: () => call('clip:qc', s.id, true) }, 'Regenerate with fix'))))),
+          s.clip.qc && !s.clip.qc.pass && h('button.primary', { onclick: () => confirm(`Regenerate Scene ${s.number}'s clip on Kling? This uses Kling credits.`) && call('clip:qc', s.id, true) }, 'Regenerate with fix')),
+        s.clip.qc && !s.clip.qc.pass && h('details', h('summary', s.clip.qc.fix_prompt ? 'Corrected Video Prompt (from Claude) — used by Regenerate with fix' : 'Regenerate with fix uses the current Video Prompt'),
+          s.clip.qc.fix_prompt ? h('div.small', s.clip.qc.fix_prompt)
+            : [h('div.small.muted', 'Technical-only QC has no corrected prompt. Edit the prompt below (or in Step 11) if the problem comes from it; otherwise a fresh roll often fixes glitches.'),
+              h('textarea', { value: s.videoPrompt, onchange: (e) => call('scene:update', s.id, { videoPrompt: e.target.value }) })])))),
     ];
   },
 
@@ -581,7 +585,7 @@ const VIEWS = {
       (o.type === 'image' ? ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top', 'bottom', 'center', 'lower-third'] : ['top', 'center', 'bottom', 'lower-third'])
         .map((x) => h('option', { selected: o.position === x }, x)));
     return [
-      ...header('15 · Club song + clips + overlays → final MP4', `Rendered in the Higgsfield sandbox: clips are cut to the verified scene timings, scaled to ${S.settings.finalWidth}×${S.settings.finalHeight}, overlays are burned in, the song is mastered to ${S.settings.lufs} LUFS / ${S.settings.truePeak} dBTP, then the final file is QC'd (duration, resolution, loudness, true peak, black frames, plus an AI review of the whole episode).`),
+      ...header('15 · Assemble final video — song + clips + overlays → MP4', `Rendered in the Higgsfield sandbox: clips are cut to the verified scene timings, scaled to ${S.settings.finalWidth}×${S.settings.finalHeight}, overlays are burned in, the song is mastered to ${S.settings.lufs} LUFS / ${S.settings.truePeak} dBTP, then the final file is QC'd (duration, resolution, loudness, true peak, black frames, plus an AI review of the whole episode).`),
       h('h3', 'Overlays'),
       h('div.box', h('table', h('tr', h('th', 'Type'), h('th', 'Text / file'), h('th', 'Start (s)'), h('th', 'End (s)'), h('th', 'Position'), h('th', 'Size'), h('th', '')),
         ov.map((o, i) => [h('tr', h('td', o.type),

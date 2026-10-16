@@ -190,3 +190,20 @@ test('clip QC is not automatic by default; 1276x720 for 16:9 is a warning, not a
   assert.deepEqual(a.clip.qc.tech.problems, []);
   assert.match(a.clip.qc.tech.notes[0], /1276x720/);
 });
+
+test('Auto-fix on a technically failed clip regenerates it (no re-check, current prompt)', async () => {
+  const { pl, calls } = setup({ qcMode: 'technical' });
+  let qcRuns = 0;
+  pl.sandbox.uploadLocal = async () => ({ url: 'https://hf/clip.mp4' });
+  pl.sandbox.clipQc = async () => { qcRuns++; return { tech: { problems: ['frozen stretches (s): [2.4]'], notes: [], sheets: [], cuts: [] }, sheets: [] }; };
+  const a = pl.findScene('8A');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await pl.generateClip(a.id);
+  await pl.clipQc(a.id);
+  assert.equal(a.clip.qc.pass, false);
+  await pl.clipQc(a.id, { fix: true });
+  assert.equal(qcRuns, 1, 'used the failed result on screen');
+  assert.equal(calls.filter((c) => c.tool === 'image_to_video').length, 2, 'v2 made on request');
+  assert.equal(a.clip.attempt, 2);
+});
