@@ -111,7 +111,9 @@ const timer = (since, cls = '') => h(`span.timer${cls}`, { 'data-since': since |
 setInterval(() => { for (const el of document.querySelectorAll('.timer[data-since]')) el.textContent = mmss((Date.now() - Number(el.dataset.since)) / 1000); }, 1000);
 // Big ⏱ mm:ss shown in the picture area while an image/clip/sheet is being made.
 const generatingBox = (job, what) => h('div.generating', h('div', '⏱ ', timer(job?.at, '.big')), h('div.small', `Generating ${what}${job?.attempt ? ` v${job.attempt}` : ''}${job?.detail ? ` — ${job.detail}` : ''}…`));
-const statusLine = (job, what) => {
+const queuedLine = (q, what) => h('span.status.running', `⏳ Queued #${q.pos || '?'} — the ${what} starts when a slot is free (waiting `, timer(q.at), ')');
+const statusLine = (job, what, queued) => {
+  if (queued && job?.status !== 'running') return queuedLine(queued, what);
   if (!job) return h('span.status', `No ${what} yet`);
   if (job.status === 'running') return h('span.status.running', '⏱ ', timer(job.at), ` · Generating ${what}${job.attempt ? ` v${job.attempt}` : ''}${job.detail ? ` (${job.detail})` : ''}…`);
   if (job.status === 'error' || job.status === 'interrupted') return h('span.status.error', job.error || job.status);
@@ -371,7 +373,7 @@ const VIEWS = {
   images() {
     const p = P();
     if (needScenes()) return needScenes();
-    const missing = p.scenes.filter((s) => !s.startImage && s.image?.status !== 'done' && s.image?.status !== 'running');
+    const missing = p.scenes.filter((s) => !s.startImage && s.image?.status !== 'done' && s.image?.status !== 'running' && !s.imageQueued);
     const first = p.scenes[0];
     return [
       ...header('8 · Generate scene images', `${['Higgsfield', S.settings.imageModel, S.settings.imageModel === 'gpt_image_2_5' ? S.settings.imageVariant : null, S.settings.imageAspect, S.settings.imageResolution].filter(Boolean).join(' · ')} makes each keyframe, with the scene\'s approved character sheets as image references. ${S.settings.qcMode === 'claude' ? 'With auto-QC on, every image is checked by Claude and regenerated with a corrected prompt if it fails.' : 'With auto-QC on, every image gets the free technical check (size, shape, not blank) and is regenerated if it fails.'}`),
@@ -391,7 +393,7 @@ const VIEWS = {
           h('div.small.muted', `Elements: ${(s.elements || []).map((e) => `${e.name} (${e.id})`).join(', ') || 'none'}`)),
         h('div.row', h('button', { disabled: busy(`image:${s.id}`), onclick: () => (s.image?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('image:generate', s.id) }, s.image?.status === 'done' ? 'Regenerate' : 'Generate'),
           s.image?.status === 'done' ? h(s.imageApproved ? 'button.good' : 'button.primary', { onclick: () => call('image:approve', s.id, !s.imageApproved) }, s.imageApproved ? 'Approved ✓' : 'Approve') : null,
-          statusLine(s.image, 'image'))))),
+          statusLine(s.image, 'image', s.imageQueued))))),
     ];
   },
 
@@ -462,17 +464,20 @@ const VIEWS = {
   clips() {
     const p = P();
     if (needScenes()) return needScenes();
-    const ready = p.scenes.filter((s) => s.imageReady && s.clip?.status !== 'done' && s.clip?.status !== 'running');
+    const ready = p.scenes.filter((s) => s.imageReady && s.clip?.status !== 'done' && s.clip?.status !== 'running' && !s.clipQueued);
+    const queuedN = p.scenes.filter((s) => s.clipQueued).length;
+    const runningN = p.scenes.filter((s) => s.clip?.status === 'running').length;
     return [
       ...header('12 · Generate clips', `Kling ${S.settings.clipModel} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot ? ' with multi-shot camera' : ''}: the approved image is the first frame (scenes marked “Start image: … Scene 8A” continue from 8A), character elements are bound, SHOT beats drive the cuts.`),
-      h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) on Kling? This uses credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`)),
+      h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) on Kling? This uses credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`),
+        (queuedN || runningN) ? h('span.small.muted', `${runningN} generating · ${queuedN} queued — Settings → Parallel jobs sets how many run at once; Kling “too many requests” answers are retried automatically.`) : null),
       h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.clip)),
         h('div.media', s.clip?.status === 'done' ? vid(s.clip.file) : s.clip?.status === 'running' ? generatingBox(s.clip, 'clip') : (s.image?.file || s.sourceImage) ? img(s.image?.file || s.sourceImage) : 'No image'),
         s.startImage && h('div.small.run', s.clip?.startFrom ? `First frame: ${s.clip.startFrom}` : reuseNote(s)),
         s.startStale && h('div.small.warn', `Scene ${s.sourceNumber}'s clip changed after this clip was made — regenerate so the motion continues smoothly.`),
         h('div.row', h('button', { disabled: !s.imageReady || busy(`clip:${s.id}`), onclick: () => (s.clip?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('clip:generate', s.id) }, s.clip?.status === 'done' ? 'Regenerate' : 'Generate clip'),
-          !s.imageReady ? h('span.small.warn', s.startImage ? `Scene ${s.sourceNumber || s.startImage.from}'s image not approved` : 'Image not approved') : statusLine(s.clip, 'clip'))))),
+          !s.imageReady ? h('span.small.warn', s.startImage ? `Scene ${s.sourceNumber || s.startImage.from}'s image not approved` : 'Image not approved') : statusLine(s.clip, 'clip', s.clipQueued))))),
     ];
   },
 

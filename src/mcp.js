@@ -72,6 +72,10 @@ function waitForAuthCode(key, timeoutMs = 5 * 60_000) {
   });
 }
 
+const MIN_GAP_MS = { kling: 1500 };
+const RATE_LIMIT_RETRIES = 12;
+export const isRateLimit = (msg) => /too many requests|rate[- ]?limit|slow down|\b429\b|try again (later|shortly)|retry shortly|throttl/i.test(String(msg || ''));
+
 export class McpHub {
   constructor({ store, openBrowser, log = () => {}, getUrls = () => ({}) }) {
     this.store = store;
@@ -79,6 +83,20 @@ export class McpHub {
     this.log = log;
     this.getUrls = getUrls;
     this.clients = {};
+    this.gate = {}; // per-server request spacing
+    this.onWait = () => {};
+    this.secondMs = 1000; // tests shrink this // (key, name, seconds) while backing off after a rate limit
+  }
+
+  // Spaces requests to one server (Kling rate-limits bursts of uploads/polls from parallel clips).
+  async #spaced(key) {
+    const gap = MIN_GAP_MS[key] || 0;
+    if (!gap) return;
+    const prev = this.gate[key] || Promise.resolve();
+    let release;
+    this.gate[key] = new Promise((r) => { release = r; });
+    await prev;
+    setTimeout(release, gap);
   }
 
   serverUrl(key) {
@@ -132,8 +150,25 @@ export class McpHub {
   }
 
   // Calls a tool and returns parsed JSON (or raw text). Throws on tool errors.
+  // Retries "too many requests" answers with growing waits (10s, 20s, 40s, 60s…, ~10 min in total), so a
+  // batch of clips queues up instead of failing. A rate-limited request was not accepted, so retrying is safe.
   async call(key, name, args) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.#callOnce(key, name, args);
+      } catch (err) {
+        if (!isRateLimit(err.message) || attempt >= RATE_LIMIT_RETRIES) throw err;
+        const wait = Math.min(60, 10 * 2 ** attempt);
+        this.log(`${SERVERS[key].label} is busy (${name}) — waiting ${wait}s, then retrying (${attempt + 1}/${RATE_LIMIT_RETRIES})`);
+        this.onWait(key, name, wait);
+        await new Promise((r) => setTimeout(r, wait * this.secondMs * (0.85 + Math.random() * 0.3)));
+      }
+    }
+  }
+
+  async #callOnce(key, name, args) {
     const client = await this.connect(key);
+    await this.#spaced(key);
     this.log(`→ ${key}.${name} ${JSON.stringify(args).slice(0, 400)}`);
     const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 180_000 });
     const text = (res.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');

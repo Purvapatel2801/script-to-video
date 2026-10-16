@@ -47,10 +47,19 @@ function background(promise) {
   return true;
 }
 
-async function runBatch(ids, fn) {
-  const queue = [...ids];
-  const worker = async () => { while (queue.length) await fn(queue.shift()).catch((e) => log(`Error: ${e.message}`)); };
-  await Promise.all(Array.from({ length: Math.min(settings().batchConcurrency || 2, queue.length) }, worker));
+// Runs a batch a few at a time (Settings → Parallel jobs). With `kind`, the waiting scenes show as "Queued".
+async function runBatch(ids, fn, kind) {
+  const queue = kind ? P.enqueue(kind, ids) : [...ids];
+  const worker = async () => {
+    while (queue.length) {
+      const id = queue.shift();
+      if (kind && !P.dequeue(kind, id)) continue;
+      await fn(id).catch((e) => log(`Error: ${e.message}`));
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(settings().batchConcurrency || 2, queue.length) }, worker));
+  } finally { if (kind) P.clearQueue(kind); }
 }
 
 // ---------- Claude Doc → Markdown export bridge ----------
@@ -186,7 +195,7 @@ function registerIpc() {
 
   // 8–10. images
   handle('image:generate', (id) => background(P.generateImage(id)));
-  handle('images:generate', (ids) => background(runBatch(ids, (id) => P.generateImage(id))));
+  handle('images:generate', (ids) => background(runBatch(ids, (id) => P.generateImage(id), 'image')));
   handle('image:qc', (id, fix) => background(P.imageQc(id, { fix })));
   handle('images:qc', (ids, fix) => background(runBatch(ids, (id) => P.imageQc(id, { fix }))));
   handle('image:approve', (id, v) => P.approveImage(id, v));
@@ -195,7 +204,7 @@ function registerIpc() {
 
   // 12–14. clips
   handle('clip:generate', (id) => background(P.generateClip(id)));
-  handle('clips:generate', (ids) => background(runBatch(ids, (id) => P.generateClip(id))));
+  handle('clips:generate', (ids) => background(runBatch(ids, (id) => P.generateClip(id), 'clip')));
   handle('clip:qc', (id, fix) => background(P.clipQc(id, { fix })));
   handle('clips:qc', (ids, fix) => background(runBatch(ids, (id) => P.clipQc(id, { fix }))));
   handle('clip:approve', (id, v) => P.approveClip(id, v));

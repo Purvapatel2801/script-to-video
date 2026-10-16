@@ -730,6 +730,39 @@ export class Pipeline {
     return mediaId;
   }
 
+  // ---------- batch queue (Generate all) ----------
+  // Marks scenes as waiting for a free slot; skips ones already running or queued. Returns the ids to run.
+  enqueue(kind, ids) {
+    const out = [];
+    for (const id of ids) {
+      const s = this.p.scenes.find((x) => x.id === id);
+      if (!s || s[`${kind}Queued`] || s[kind]?.status === 'running' || this.busy.has(`${kind}:${id}`)) continue;
+      s[`${kind}Queued`] = { at: Date.now() };
+      out.push(id);
+    }
+    this.renumberQueue(kind);
+    return out;
+  }
+
+  // Returns false when the scene no longer needs it (made by hand meanwhile, or running) — never pay twice.
+  dequeue(kind, id) {
+    const s = this.p.scenes.find((x) => x.id === id);
+    if (s) delete s[`${kind}Queued`];
+    this.renumberQueue(kind);
+    return !!s && s[kind]?.status !== 'done' && s[kind]?.status !== 'running' && !this.busy.has(`${kind}:${id}`);
+  }
+
+  clearQueue(kind) {
+    for (const s of this.p.scenes) delete s[`${kind}Queued`];
+    this.touch();
+  }
+
+  renumberQueue(kind) {
+    this.p.scenes.filter((s) => s[`${kind}Queued`]).sort((a, b) => a[`${kind}Queued`].at - b[`${kind}Queued`].at)
+      .forEach((s, i) => { s[`${kind}Queued`].pos = i + 1; });
+    this.touch();
+  }
+
   // ---------- scenes that reuse another scene's picture (Start image: …) ----------
   findScene(number) {
     return this.p.scenes.find((x) => String(x.number).toLowerCase() === String(number).toLowerCase()) || null;
