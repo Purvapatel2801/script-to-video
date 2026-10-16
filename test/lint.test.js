@@ -32,3 +32,10 @@ test('still catches real text, mouth and safety problems', () => {
   assert.match(lint('Milo stands on a stool next to the hot stove.')[0], /Toddler safety: "hot stove"/);
   assert.match(lint('The children run across the road to the park.')[0], /Toddler safety: "across the road"/);
 });
+
+test('mouthWords: flags eating/singing, skips negated, pretend and mouth-closed uses', async () => {
+  const { mouthWords } = await import('../src/pipeline.js');
+  assert.deepEqual(mouthWords('Gobbles eats a seed happily.').map((m) => m.word), ['eats']);
+  assert.match(mouthWords('Gobbles eats a seed.')[0].suggestion, /rubs tummy/);
+  assert.deepEqual(mouthWords('Milo pretends to eat corn. No talking. Pip sings with mouth closed.'), []);
+});

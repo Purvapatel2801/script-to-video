@@ -95,6 +95,34 @@ export function findRisk(text, re, { near } = {}) {
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Mouth-moving verbs in a video prompt, skipping negated or mouth-closed uses
+// ("no talking", "pretends to eat with mouth closed", "mimes eating").
+const MOUTH_FIX = {
+  eat: 'holds the food up to show it and rubs tummy happily, mouth closed',
+  drink: 'lifts the cup and gives a happy nod, mouth closed',
+  sing: 'sways and claps to the beat, mouth closed in a smile',
+  talk: 'points and nods to show what they mean, mouth closed',
+  kiss: 'waves both hands and hugs themselves, smiling',
+};
+export function mouthWords(text) {
+  const out = [];
+  const seen = new Set();
+  for (const m of text.matchAll(/\b(talks?|talking|sings?|singing|eats?|eating|drinks?|drinking|blows? a kiss)\b/gi)) {
+    const start = Math.max(text.lastIndexOf('.', m.index), text.lastIndexOf('\n', m.index)) + 1;
+    const endDot = text.slice(m.index).search(/[.\n]/);
+    const sentence = text.slice(start, endDot < 0 ? text.length : m.index + endDot).trim();
+    const before = text.slice(Math.max(start, m.index - 30), m.index);
+    if (/\b(no|not|without|never|nor|stops?)\b[^.\n]{0,20}$/i.test(before)) continue;
+    if (/\b(pretends?|pretending|mimes?|miming|mouth(?:s)? (?:stays? |remains? )?closed|closed[- ]mouth|no lip[- ]?sync|mouth not moving)\b/i.test(sentence)) continue;
+    const word = m[0];
+    const root = /kiss/i.test(word) ? 'kiss' : word.toLowerCase().replace(/s$|ing$/, '').replace(/^sing$/, 'sing');
+    if (seen.has(root)) continue;
+    seen.add(root);
+    out.push({ word, sentence: sentence.slice(0, 160), suggestion: `“${MOUTH_FIX[root] || 'show it with body language'}” — or keep the verb and add “, mouth closed” / “pretends to …” if the mouth must not move.` });
+  }
+  return out;
+}
+
 const mdSheet = (c) => ({ sheetPrompt: c.sheetPrompt || null, locked: c.locked || null, sheetSpec: c.sheetSpec || null, description: c.description || '' });
 
 export class Pipeline {
@@ -370,7 +398,8 @@ export class Pipeline {
 
   updateScene(id, patch) {
     const s = this.scene(id);
-    for (const k of ['imagePrompt', 'videoPrompt', 'duration', 'refSceneId', 'characters', 'timecode']) if (k in patch) s[k] = patch[k];
+    for (const k of ['imagePrompt', 'videoPrompt', 'duration', 'refSceneId', 'characters', 'timecode', 'lintIgnore']) if (k in patch) s[k] = patch[k];
+    if ('lintIgnore' in patch && s.lint?.video) for (const l of s.lint.video) l.ignored = !!l.id && (s.lintIgnore || []).includes(l.id);
     this.save();
     return s;
   }
@@ -885,12 +914,11 @@ export class Pipeline {
         if (d && parseFloat(m[2]) > d + 0.5) { L.push({ level: 'warn', msg: `SHOT window (${m[1]}–${m[2]}s) runs past the ${d}s clip.` }); break; }
       }
       if (!/no lip[- ]?sync/i.test(t)) L.push({ level: 'warn', msg: 'Missing "No lip sync." line.' });
-      const mouthy = [...t.matchAll(/\b(talks?|talking|sings?|singing|eats?|eating|drinks?|drinking|blows? a kiss)\b/gi)]
-        .find((m) => !/\b(no|not|without|never|nor)\b[^.\n]{0,20}$/i.test(t.slice(Math.max(0, m.index - 30), m.index)));
-      if (mouthy) L.push({ level: 'warn', msg: `"${mouthy[0]}" needs mouth movement — rewrite as body language.` });
+      for (const m of mouthWords(t)) L.push({ level: 'warn', id: `mouth:${m.word.toLowerCase()}`, msg: `"${m.word}" needs mouth movement (Kling animates the mouth, which breaks "No lip sync"). In: “${m.sentence}”. Try: ${m.suggestion}` });
       const missingEl = !settings.bindKlingElements ? [] : (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c && !c.elementId);
       if (missingEl.length) L.push({ level: 'warn', msg: `No Kling element for: ${missingEl.map((c) => c.name).join(', ')}.` });
       if ((s.elements || []).length > 3 && /v3_0$/.test(settings.clipModel)) L.push({ level: 'info', msg: `Only the first 3 elements bind on ${settings.clipModel}.` });
+      for (const l of L) l.ignored = !!l.id && (s.lintIgnore || []).includes(l.id);
       s.lint = { ...s.lint, video: L };
     }
     this.p.videoScanAt = Date.now();

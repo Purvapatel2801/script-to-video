@@ -98,6 +98,18 @@ const statusLine = (job, what) => {
   return h('span.status.done', `${what} v${job.attempt || 1} ready`);
 };
 const lintList = (items = []) => items.length ? h('ul.lint', items.map((l) => h(`li.${l.level}`, l.msg))) : h('div.small.ok', '✓ No problems found');
+// Step 11 warnings with an Ignore / Un-ignore button for ones the script means on purpose.
+const videoLint = (s) => {
+  const items = s.lint?.video || [];
+  if (!items.length) return h('div.small.ok', '✓ No problems found');
+  const toggle = (id) => {
+    const cur = new Set(s.lintIgnore || []);
+    cur.has(id) ? cur.delete(id) : cur.add(id);
+    call('scene:update', s.id, { lintIgnore: [...cur] });
+  };
+  return h('ul.lint', items.map((l) => h(`li.${l.ignored ? 'info.muted' : l.level}`, l.ignored ? `Ignored: ${l.msg}` : l.msg,
+    l.id ? [' ', h('button.link', { onclick: () => toggle(l.id) }, l.ignored ? 'Un-ignore' : 'Ignore (it\'s fine)')] : null)));
+};
 const qcPill = (job) => {
   if (!job) return null;
   if (job.qcStatus === 'running') return h('span.pill.run', `QC… ${job.qcStep || ''}`);
@@ -422,7 +434,7 @@ const VIEWS = {
         sceneTitle(s),
         h('textarea', { value: s.videoPrompt, onchange: (e) => call('scene:update', s.id, { videoPrompt: e.target.value }) }),
         h('div.row.small', 'Clip length', h('input', { type: 'number', min: 3, max: 15, value: s.duration ?? '', class: 'w70', onchange: (e) => call('scene:update', s.id, { duration: Number(e.target.value) || null }) }), 's'),
-        p.videoScanAt ? lintList(s.lint?.video) : h('div.small.muted', 'Not scanned yet')))),
+        p.videoScanAt ? videoLint(s) : h('div.small.muted', 'Not scanned yet')))),
     ];
   },
 
