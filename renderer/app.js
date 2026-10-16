@@ -52,6 +52,8 @@ function render() {
   pendingRender = false;
   renderChrome();
   const scroll = $('#panel').scrollTop;
+  renderPass++;
+  if (mediaCache.size > 400) mediaCache.clear();
   const nodes = (VIEWS[current] || VIEWS.folder)().flat(Infinity).filter((x) => x != null && x !== false && x !== '' && x !== 0);
   $('#panel').replaceChildren(...nodes);
   $('#panel').scrollTop = scroll;
@@ -85,8 +87,20 @@ function renderChrome() {
 const header = (title, lead) => [h('h1', title), lead && h('p.lead', lead)];
 const needProject = () => (!P() ? [h('div.empty', 'Create or open an episode folder first (step 1).')] : null);
 const needScenes = () => needProject() || (!P().scenesLoadedAt ? [h('div.empty', 'Load the scenes first (step 5).')] : null);
-const img = (file, alt = '') => h('img', { src: fileUrl(file), alt, onclick: () => lightbox(file) });
-const vid = (file) => h('video', { src: fileUrl(file), controls: true, loop: true, preload: 'metadata' });
+// The panel is rebuilt whenever the project changes (e.g. every progress tick of another clip). Re-using the same
+// <video>/<img> element for the same file keeps playback position and avoids reloading/flicker.
+const mediaCache = new Map();
+let renderPass = 0;
+const keep = (key, make) => {
+  const hit = mediaCache.get(key);
+  if (hit && hit.pass !== renderPass) { hit.pass = renderPass; return hit.el; }
+  if (hit) return make(); // same file twice on one screen: give the second its own element
+  const el = make();
+  mediaCache.set(key, { el, pass: renderPass });
+  return el;
+};
+const img = (file, alt = '') => keep(`img|${current}|${file}`, () => h('img', { src: fileUrl(file), alt, onclick: () => lightbox(file) }));
+const vid = (file) => keep(`vid|${current}|${file}`, () => h('video', { src: fileUrl(file), controls: true, loop: true, preload: 'metadata' }));
 function lightbox(file) {
   const lb = h('div.lightbox', { onclick: () => lb.remove() }, h('img', { src: fileUrl(file) }));
   document.body.append(lb);
