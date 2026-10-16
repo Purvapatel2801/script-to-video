@@ -38,7 +38,7 @@ No lip sync.
 \`\`\`
 `;
 
-function setup() {
+function setup(settings = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'start-'));
   const md = path.join(root, 'ep64.md'); fs.writeFileSync(md, MD);
   const calls = [];
@@ -49,7 +49,7 @@ function setup() {
     if (tool === 'image_to_video') return { generationId: `g${++n}` };
     throw new Error(`unexpected ${tool}`);
   } };
-  const pl = new Pipeline({ hub, getSettings: () => ({ autoQc: false }), getApiKey: () => '' });
+  const pl = new Pipeline({ hub, getSettings: () => ({ autoQc: false, ...settings }), getApiKey: () => '' });
   pl.download = async (url, file) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, url); return file; };
   const gen = pl.gen.bind(pl);
   pl.gen = () => { const g = gen(); g.higgsWait = async (id) => `https://hf/${id}.png`;
@@ -82,8 +82,29 @@ test('8B has no image of its own and follows 8A', async () => {
   assert.equal(pl.stepStates().imageApproval, 'done');
 });
 
-test('8B clip: falls back to 8A image, then uses the last frame of 8A\'s clip', async () => {
+test('default: 8B and 8C clips start from the same 8A image (one upload, same URL)', async () => {
   const { pl, calls, lastFrames } = setup();
+  const md = fs.readFileSync(pl.p.script.file, 'utf8')
+    + '\n### Scene 8C — Turkey Dance: "Stomp your feet!" — 1:55.0–2:02.0 (generate 7s)\n\n**Start image:** the last clean frame of Scene 8B.\n\n**Video Prompt**\n\n```\nSubject: Tom\nSHOT 1 (0–7 s): Tom stomps.\n```\n';
+  fs.writeFileSync(pl.p.script.file, md);
+  pl.loadScenes();
+  const a = pl.findScene('8A'); const b = pl.findScene('8B'); const c = pl.findScene('8C');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await pl.generateClip(a.id);
+  await Promise.all([pl.generateClip(b.id), pl.generateClip(c.id)]);
+  const urls = calls.filter((x) => x.tool === 'image_to_video').map((x) => x.args.inputs[0].url);
+  assert.equal(urls.length, 3);
+  assert.equal(new Set(urls).size, 1, 'same 8A image for 8A, 8B and 8C');
+  assert.equal(lastFrames.length, 0);
+  assert.deepEqual([b.clip.startFrom, c.clip.startFrom], ["Scene 8A's image", "Scene 8A's image"]);
+  const v = pl.view().scenes.find((s) => s.number === '8C');
+  assert.deepEqual([v.rootNumber, v.startMode], ['8A', 'sourceImage']);
+  assert.match(v.sourceImage, /08A_/);
+});
+
+test('lastFrame setting: 8B clip falls back to 8A image, then uses the last frame of 8A\'s clip', async () => {
+  const { pl, calls, lastFrames } = setup({ continuationStart: 'lastFrame' });
   const a = pl.findScene('8A'); const b = pl.findScene('8B');
   await pl.generateImage(a.id);
   pl.approveImage(a.id);
@@ -97,8 +118,8 @@ test('8B clip: falls back to 8A image, then uses the last frame of 8A\'s clip', 
   assert.match(b.clip.startFrom, /last frame of Scene 8A's clip/);
 });
 
-test('generated together, 8B waits for 8A\'s clip and starts from its last frame', async () => {
-  const { pl, calls, lastFrames } = setup();
+test('lastFrame setting: generated together, 8B waits for 8A\'s clip and starts from its last frame', async () => {
+  const { pl, calls, lastFrames } = setup({ continuationStart: 'lastFrame' });
   const a = pl.findScene('8A'); const b = pl.findScene('8B');
   await pl.generateImage(a.id);
   pl.approveImage(a.id);

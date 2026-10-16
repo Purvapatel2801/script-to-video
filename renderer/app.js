@@ -105,12 +105,12 @@ const qcPill = (job) => {
 const issues = (qc) => qc?.issues?.length ? h('ul.issues', qc.issues.map((i) => h(`li.${i.severity}`, `[${i.severity}] ${i.frame ? `${i.frame} — ` : ''}${i.description}`))) : null;
 const sceneTitle = (s, right) => h('header', h('h3', h('span.num', `Scene ${s.number}`), ` — ${s.name}`), h('span.right.muted', right ?? `${s.timecode || ''} · ${s.duration ?? '?'}s`));
 // Card body for a scene with "Start image: … Scene 8A" (no image of its own).
-const reuseNote = (s) => s.startImage?.mode === 'lastFrame'
+const reuseNote = (s) => s.startMode === 'lastFrame'
   ? `Starts from the last frame of Scene ${s.sourceNumber || s.startImage.from}'s clip — no image of its own.`
-  : `Uses Scene ${s.sourceNumber || s.startImage?.from}'s image — no image of its own.`;
+  : `Clip starts from Scene ${s.rootNumber || s.startImage?.from}'s image (the same image) — no image of its own.`;
 const reuseCard = (s, extra) => h('div.card.reuse',
-  sceneTitle(s, h('span.pill', `↳ Scene ${s.sourceNumber || s.startImage.from}${s.startImage.inferred ? ' (auto)' : ''}`)),
-  h('div.media', s.sourceImage ? img(s.sourceImage) : `Scene ${s.startImage.from} has no image yet`),
+  sceneTitle(s, h('span.pill.nowrap', `↳ Scene ${s.rootNumber || s.sourceNumber || s.startImage.from}${s.startImage.inferred ? ' (auto)' : ''}`)),
+  h('div.media', s.sourceImage ? img(s.sourceImage) : `Scene ${s.rootNumber || s.startImage.from} has no image yet`),
   h('div.small.run', reuseNote(s)),
   s.startImage.note && h('div.small.muted', `Script: “${s.startImage.note}”`),
   extra);
@@ -571,7 +571,7 @@ $('#btn-settings').addEventListener('click', async () => {
   await refresh();
   const s = S.settings;
   const f = form.elements;
-  for (const k of ['imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
+  for (const k of ['continuationStart', 'imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
   for (const k of ['autoQc', 'multiShot', 'clipAudio', 'bindKlingElements']) f[k].checked = !!s[k];
   f.finalRes.value = `${s.finalWidth}x${s.finalHeight}`;
   f.apiKey.value = '';
@@ -605,7 +605,7 @@ $('#settings').addEventListener('close', async () => {
     imageModel: f.imageModel.value, imageVariant: f.imageVariant.value, imageAspect: f.imageAspect.value,
     imageResolution: f.imageResolution.value, imageQuality: f.imageQuality.value,
     clipModel: f.clipModel.value,
-    clipResolution: f.clipResolution.value, clipAspect: f.clipAspect.value, multiShot: f.multiShot.checked, clipAudio: f.clipAudio.checked, bindKlingElements: f.bindKlingElements.checked,
+    clipResolution: f.clipResolution.value, clipAspect: f.clipAspect.value, continuationStart: f.continuationStart.value, multiShot: f.multiShot.checked, clipAudio: f.clipAudio.checked, bindKlingElements: f.bindKlingElements.checked,
     batchConcurrency: Number(f.batchConcurrency.value) || 2, whisperModel: f.whisperModel.value,
     finalWidth: fw, finalHeight: fh, lufs: Number(f.lufs.value), truePeak: Number(f.truePeak.value),
   });

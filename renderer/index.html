@@ -58,6 +58,7 @@
         <label>Clip model <select name="clipModel"><option>kling-video-v3_0</option><option>kling-video-v3_0_omni</option></select></label>
         <label>Aspect ratio <select name="clipAspect"><option value="16:9">16:9 (YouTube)</option><option value="9:16">9:16 (Shorts)</option><option value="1:1">1:1</option></select></label>
         <label>Clip resolution <select name="clipResolution"><option>720p</option><option>1080p</option></select></label>
+        <label>“Start image: … Scene 8A” scenes start from <select name="continuationStart"><option value="sourceImage">Scene 8A's image (same image)</option><option value="lastFrame">Last frame of the previous clip</option></select></label>
         <label class="check"><input name="multiShot" type="checkbox" /> Multi-shot camera (follows SHOT 1/2/3 beats)</label>
         <label class="check"><input name="bindKlingElements" type="checkbox" /> Also bind Kling elements in clips (off: characters come from the start image)</label>
         <label class="check"><input name="clipAudio" type="checkbox" /> Generate clip audio (off: the song is the soundtrack)</label>

@@ -73,7 +73,8 @@ A scene can say where its first frame comes from instead of having its own Image
 **Start image:** the last clean frame of Scene 8A (no new image needed).
 ```
 
-- **"last (clean) frame of Scene 8A"**: 8B's clip starts from the **last frame of 8A's clip**. The Higgsfield sandbox extracts that frame. If both clips are generated together, 8B waits for 8A. If 8A has no clip yet, 8B starts from 8A's image, and Step 12 warns you if 8A's clip changes later so 8B can be regenerated.
+- **Default:** 8B's clip starts from **8A's own image**, the same uploaded image (same URL) 8A's clip uses. Chains are followed, so 8C → 8B → 8A also uses 8A's image. Steps 6, 8 and 10 show 8A's image on the 8B/8C cards.
+- **Settings → "Start image: … Scene 8A" scenes start from → Last frame of the previous clip:** the Higgsfield sandbox extracts the last frame of 8A's clip instead. If both clips are generated together, 8B waits for 8A; if 8A has no clip yet, 8B starts from 8A's image, and Step 12 warns you if 8A's clip changes later.
 - **"same image as Scene 8A"** (or a short Image Prompt like "Reuse Scene 8A's image"): 8B's clip starts from **8A's approved image**.
 - In both cases 8B gets no image of its own: Steps 6–10 skip it, it follows 8A's approval, and QC runs on 8A. Its own Video Prompt, characters and elements are still used for its clip.
 - When Step 4 splits a long scene, the later parts get this same `**Start image:**` line automatically.

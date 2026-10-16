@@ -129,3 +129,4 @@ fieldset label.check { display: flex; }
 pre.suggest { margin: 0; white-space: pre-wrap; font: inherit; }
 .card.reuse { border-style: dashed; }
 textarea.tall { min-height: 160px; }
+.pill.nowrap, .right .pill { white-space: nowrap; }

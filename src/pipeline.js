@@ -54,6 +54,7 @@ export const PIPELINE_DEFAULTS = {
   clipModel: 'kling-video-v3_0',
   clipResolution: '720p',
   clipAspect: '16:9', // YouTube landscape
+  continuationStart: 'sourceImage', // "Start image: … Scene 8A" scenes: 'sourceImage' = 8A's own image, 'lastFrame' = last frame of the previous clip
   bindKlingElements: false, // scripts say: don't bind Kling elements for anyone already in the start frame
   multiShot: true,
   clipAudio: false,
@@ -148,9 +149,10 @@ export class Pipeline {
     if (!this.p) return null;
     const scenes = this.p.scenes.map((s) => {
       const src = s.startImage ? this.findScene(s.startImage.from) : null;
+      const root = s.startImage ? this.rootScene(s) : null;
       return { ...s, imageReady: this.imageApprovedFor(s), sourceNumber: src?.number || null,
-        sourceImage: src?.image?.file || null,
-        startStale: !!(s.startImage?.mode === 'lastFrame' && s.clip?.status === 'done' && s.startFrame && src?.clip?.file && s.startFrame.fromClip !== src.clip.file) };
+        rootNumber: root?.number || null, sourceImage: root?.image?.file || null, startMode: s.startImage ? this.startModeFor(s) : null,
+        startStale: !!(this.startModeFor(s) === 'lastFrame' && s.clip?.status === 'done' && s.startFrame && src?.clip?.file && s.startFrame.fromClip !== src.clip.file) };
     });
     const characters = this.p.characters.map((c) => ({ ...c, sheetPromptPreview: this.sheetPromptFor(c), sheetPromptFrom: c.sheetPromptOverride ? 'edited' : c.md?.locked || c.md?.sheetSpec || c.md?.sheetPrompt ? 'md' : 'name' }));
     return { ...this.p, scenes, characters, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
@@ -377,7 +379,7 @@ export class Pipeline {
       if (s.startImage) {
         const src = this.findScene(s.startImage.from);
         s.lint = { ...s.lint, image: src
-          ? [{ level: 'info', msg: `No own image: starts from ${s.startImage.mode === 'lastFrame' ? `the last frame of Scene ${src.number}'s clip` : `Scene ${src.number}'s image`}.` }]
+          ? [{ level: 'info', msg: `No own image: starts from ${this.startModeFor(s) === 'lastFrame' ? `the last frame of Scene ${src.number}'s clip` : `Scene ${this.rootScene(s)?.number || src.number}'s image`}.` }]
           : [{ level: 'error', msg: `Start image points to Scene ${s.startImage.from}, which is not in the script.` }] };
         continue;
       }
@@ -680,6 +682,21 @@ export class Pipeline {
     return src;
   }
 
+  // The scene whose own image a chain of reusing scenes leads back to (8C → 8B → 8A gives 8A).
+  rootScene(s) {
+    const seen = new Set();
+    let cur = s;
+    while (cur?.startImage && !seen.has(cur.id)) { seen.add(cur.id); cur = this.findScene(cur.startImage.from); }
+    return cur && !cur.startImage ? cur : null;
+  }
+
+  // 'sourceImage' (default): reuse the root scene's image as-is. 'lastFrame': only when the setting asks for it
+  // and the script says "last frame".
+  startModeFor(s) {
+    if (!s?.startImage) return null;
+    return s.startImage.mode === 'lastFrame' && this.getSettings().continuationStart === 'lastFrame' ? 'lastFrame' : 'sourceImage';
+  }
+
   // A reusing scene's image is approved when its source scene's image is.
   imageApprovedFor(s, seen = new Set()) {
     if (!s.startImage) return !!s.imageApproved;
@@ -699,25 +716,30 @@ export class Pipeline {
   async startFrameFor(s) {
     if (!s.startImage) return { asset: s.image, label: `Scene ${s.number} image` };
     const src = this.sourceScene(s);
-    if (s.startImage.mode === 'lastFrame') {
-      if (this.busy.has(`clip:${src.id}`)) {
-        s.clip.detail = `waiting for Scene ${src.number}'s clip`;
-        this.touch();
-        await this.waitForTask(`clip:${src.id}`);
-      }
-      if (src.clip?.status === 'done' && src.clip.file) {
-        if (s.startFrame?.fromClip !== src.clip.file || !fs.existsSync(s.startFrame.file)) {
-          s.clip.detail = `taking the last frame of Scene ${src.number}'s clip`;
-          this.touch();
-          if (!src.clip.hfUrl) src.clip.hfUrl = (await this.sandbox.uploadLocal(src.clip.file)).url;
-          const { url } = await this.sandbox.lastFrame(src.clip.hfUrl);
-          const file = await this.download(url, this.sub('images', `${fileTag(s)}_start_from_${fileTag(src)}_lastframe.png`));
-          s.startFrame = { file, fromClip: src.clip.file, provider: 'local', at: Date.now() };
-        }
-        return { asset: s.startFrame, label: `last frame of Scene ${src.number}'s clip` };
-      }
-      this.log(`Scene ${s.number}: Scene ${src.number} has no clip yet — starting from Scene ${src.number}'s image instead of its last frame`);
+    if (this.startModeFor(s) === 'sourceImage') {
+      // Same asset object as the root scene's image, so the same uploaded image (and URL) is reused for every clip.
+      const root = this.rootScene(s);
+      this.need(root, `Scene ${s.number}: its Start image chain never reaches a scene with its own image.`);
+      this.need(root.image?.file, `Scene ${root.number} has no image yet.`);
+      return { asset: root.image, label: `Scene ${root.number}'s image` };
     }
+    if (this.busy.has(`clip:${src.id}`)) {
+      s.clip.detail = `waiting for Scene ${src.number}'s clip`;
+      this.touch();
+      await this.waitForTask(`clip:${src.id}`);
+    }
+    if (src.clip?.status === 'done' && src.clip.file) {
+      if (s.startFrame?.fromClip !== src.clip.file || !fs.existsSync(s.startFrame.file)) {
+        s.clip.detail = `taking the last frame of Scene ${src.number}'s clip`;
+        this.touch();
+        if (!src.clip.hfUrl) src.clip.hfUrl = (await this.sandbox.uploadLocal(src.clip.file)).url;
+        const { url } = await this.sandbox.lastFrame(src.clip.hfUrl);
+        const file = await this.download(url, this.sub('images', `${fileTag(s)}_start_from_${fileTag(src)}_lastframe.png`));
+        s.startFrame = { file, fromClip: src.clip.file, provider: 'local', at: Date.now() };
+      }
+      return { asset: s.startFrame, label: `last frame of Scene ${src.number}'s clip` };
+    }
+    this.log(`Scene ${s.number}: Scene ${src.number} has no clip yet — starting from Scene ${src.number}'s image instead of its last frame`);
     const srcImg = src.startImage ? (await this.startFrameFor(src)).asset : src.image;
     this.need(srcImg?.file, `Scene ${src.number} has no image yet.`);
     return { asset: srcImg, label: `Scene ${src.number} image` };
