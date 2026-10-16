@@ -67,3 +67,13 @@ test('Claude Docs export format: fenced prompts, escapes, aliases, fenced locks'
     { duration: 12, words: [['Splash', 0.8, 1.1], ['splash', 1.2, 1.5], ['Bath', 1.6, 1.9], ['time', 2, 2.3]] });
   assert.equal(props[0].method, 'lyrics');
 });
+
+test('stripEditing: "Editing:" notes are not sent to Kling', async () => {
+  const { stripEditing, composeVideoPrompt } = await import('../src/parser.js');
+  const vp = 'Subject: Gobbles\nSHOT 1 (0–3 s): shake.\nCamera: push-in.\nEditing: hard cut on the beat,\n  hold 0.5 s on the last frame.\nNo lip sync.';
+  assert.equal(stripEditing(vp), 'Subject: Gobbles\nSHOT 1 (0–3 s): shake.\nCamera: push-in.\nNo lip sync.');
+  assert.equal(stripEditing('Camera: static wide. Editing: crossfade into 8B.\nNo lip sync.'), 'Camera: static wide.\nNo lip sync.');
+  assert.equal(stripEditing('**Editing:** match cut\n\nSHOT 2: stomp.'), 'SHOT 2: stomp.');
+  assert.doesNotMatch(composeVideoPrompt({ videoPrompt: vp }, 'blurry'), /Editing|hard cut/);
+  assert.equal(stripEditing('Subject: Milo is editing a photo.'), 'Subject: Milo is editing a photo.');
+});

@@ -214,8 +214,29 @@ function clean(s) {
 
 // Builds the text actually sent to the video model. Kling's MCP exposes no
 // separate negative-prompt field, so negatives are appended as an "Avoid:" line.
+// "Editing:" notes in a Video Prompt are for the final edit (cuts, transitions, overlays), not for Kling.
+// Removes the Editing part: from "Editing:" to the end of that line, plus indented/bulleted lines under it.
+const LABEL_LINE = /^\s*(?:[-*]\s*)?\**\s*(?:SHOT\s*\d+|[A-Z][A-Za-z /&()-]{1,30}:)/;
+export function stripEditing(text) {
+  const out = [];
+  let skipping = false;
+  for (const line of String(text || '').split('\n')) {
+    const m = line.match(/(^|[\s.;,])\**\s*Editing\s*\**\s*:/i);
+    if (m) {
+      const before = line.slice(0, m.index + m[1].length).trimEnd();
+      if (before) out.push(before);
+      skipping = true;
+      continue;
+    }
+    // Only indented or bulleted lines continue an Editing note; any other line is prompt again.
+    if (skipping && (!line.trim() || LABEL_LINE.test(line) || !/^(\s+|\s*[-*•]\s)/.test(line))) skipping = false;
+    if (!skipping) out.push(line);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function composeVideoPrompt(scene, sharedNegative, { includeNegatives = true } = {}) {
-  const parts = [scene.videoPrompt.trim()];
+  const parts = [stripEditing(scene.videoPrompt)];
   const negs = [sharedNegative, scene.sceneNegative].filter(Boolean).join(', ');
   if (includeNegatives && negs) parts.push(`Avoid: ${negs}.`);
   return parts.filter(Boolean).join('\n');

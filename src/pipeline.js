@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  parseScript, parseCast, parseStyleLocks, parseLyrics, parseOverlays, charactersInScene,
+  parseScript, parseCast, stripEditing, parseStyleLocks, parseLyrics, parseOverlays, charactersInScene,
   composeVideoPrompt, fileTag, sceneRange, formatTime,
 } from './parser.js';
 import { proposeTimings } from './timing.js';
@@ -967,7 +967,7 @@ export class Pipeline {
     const settings = this.getSettings();
     let prevCam = '';
     for (const s of this.p.scenes) {
-      const t = s.videoPrompt || '';
+      const t = stripEditing(s.videoPrompt || ''); // "Editing:" notes are not sent to Kling
       const L = [];
       if (!/^Subject\s*:/im.test(t)) L.push({ level: 'warn', msg: 'No "Subject:" line.' });
       const shots = t.match(/^SHOT\s*\d+/gim) || [];
