@@ -69,6 +69,25 @@ export const PIPELINE_DEFAULTS = {
 const SUBDIRS = ['script', 'audio', 'characters', 'images', 'clips', 'qc', 'overlays', 'final'];
 const KLING_URL_TTL = 20 * 3600_000; // Kling result URLs expire after 24h
 const slug = (s) => s.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+// First match of `re` in `text` that is a real mention: not negated in its own clause ("no text, no
+// letters"), not a comparison ("like a friendly stop sign"), and — with `near` — in the same sentence
+// as something matching `near` (e.g. a child for safety checks).
+export function findRisk(text, re, { near } = {}) {
+  for (const m of text.matchAll(re)) {
+    const clause = text.slice(0, m.index).split(/[.,;:!?\n(]/).pop();
+    if (/\b(no|not|without|never|nor|zero|avoid|avoiding|free of|instead of|nothing|none)\b/i.test(clause)) continue;
+    if (/\b(like|as if|as though|resembling)\s+(an?\s+|the\s+)?[\w-]*\s*[\w-]*\s*$/i.test(clause)) continue;
+    if (near) {
+      const from = Math.max(text.lastIndexOf('.', m.index), text.lastIndexOf('\n', m.index), text.lastIndexOf(';', m.index)) + 1;
+      const toCandidates = ['.', '\n', ';'].map((c) => text.indexOf(c, m.index)).filter((i) => i >= 0);
+      const sentence = text.slice(from, toCandidates.length ? Math.min(...toCandidates) : text.length);
+      if (!near.test(sentence)) continue;
+    }
+    return m[0];
+  }
+  return null;
+}
+
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export class Pipeline {
@@ -352,12 +371,17 @@ export class Pipeline {
       if (lock && !t.includes(lock.slice(0, 50))) L.push({ level: 'warn', msg: 'Scene Style Lock wording is missing or changed.' });
       if (!/16:9/.test(t)) L.push({ level: 'warn', msg: 'Does not state "Full 16:9 frame".' });
       if (!/(close[- ]?up|medium|wide|establishing|shot|eye[- ]level|low angle|high angle|overhead|bird'?s[- ]eye|framing|over[- ]the[- ]shoulder)/i.test(t)) L.push({ level: 'warn', msg: 'No camera framing stated.' });
-      const textRisk = t.match(/\b(signs?|labels?|letters?|text|logos?|posters?|banners?|written|captions?|book cover|newspaper|alphabet)\b/i);
-      if (textRisk) L.push({ level: 'error', msg: `"${textRisk[0]}" may make the model render text — use plain/blank props.` });
-      const mouth = [...t.matchAll(/\b(open mouth|talking|singing|eating|drinking|blowing a kiss|teeth|laughing out loud)\b/gi)]
-        .find((m) => !/\b(no|not|without|never|nor)\b[^.\n]{0,20}$/i.test(t.slice(Math.max(0, m.index - 30), m.index)));
-      if (mouth) L.push({ level: 'warn', msg: `"${mouth[0]}" conflicts with the closed-mouth rule.` });
-      if (/\bstove|top of (the )?stairs|edge\b/i.test(t) && /toddler|child|kid|baby/i.test(t)) L.push({ level: 'warn', msg: 'Check toddler-safety staging (stove / stairs / edge).' });
+      const textRisk = findRisk(t, /\b(signs?|labels?|letters?|text|logos?|posters?|banners?|writing|written|captions?|book covers?|newspapers?|alphabet|numbers?|badges?)\b/gi);
+      if (textRisk) L.push({ level: 'error', msg: `"${textRisk}" may make the model render text — use plain/blank props, or write "no ${textRisk}".` });
+      const mouth = findRisk(t, /\b(open mouth|talking|singing|eating|drinking|blowing a kiss|teeth|laughing out loud)\b/gi);
+      if (mouth) L.push({ level: 'warn', msg: `"${mouth}" conflicts with the closed-mouth rule.` });
+      {
+        const kids = this.p.characters.filter((c) => c.kind === 'Characters').flatMap((c) => c.aliases || [c.name]).map(escapeRe);
+        // "Milo's knee" is a size comparison, not Milo being there.
+        const childWords = new RegExp(`\\b(toddlers?|child|children|kids?|bab(?:y|ies)|boys?|girls?${kids.length ? `|${kids.join('|')}` : ''})\\b(?!['’]s\\b)`, 'i');
+        const hazard = findRisk(t, /\b(?:(?:hot\s+)?stove|oven|burners?|hob|top of (?:the )?(?:stairs|steps|staircase|slide|ladder)|edge of (?:the )?(?:table|counter|bed|pool|cliff|stage|dock|bridge|roof|balcony|platform|pond|lake|river)|(?:on|in|across|crossing) the (?:road|street|crosswalk)|in the (?:water|pool|lake|river))\b/gi, { near: childWords });
+        if (hazard) L.push({ level: 'warn', msg: `Toddler safety: "${hazard}" — keep children an arm's length away (stool, sidewalk, grass), burners off.` });
+      }
       const limit = 8000;
       if (t.length > limit) L.push({ level: 'warn', msg: `Prompt is ${t.length} characters; the image model may truncate after ~${limit}.` });
       s.characters = charactersInScene(s, this.p.characters).map((c) => c.id);
