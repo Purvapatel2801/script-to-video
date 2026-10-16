@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  parseScript, parseCast, stripEditing, parseStyleLocks, parseLyrics, parseOverlays, charactersInScene,
+  parseScript, parseCast, stripEditing, parseStyleLocks, parseLyrics, parseOverlays, editingOverlays, charactersInScene,
   composeVideoPrompt, fileTag, sceneRange, formatTime,
 } from './parser.js';
 import { proposeTimings } from './timing.js';
@@ -151,6 +151,15 @@ function softenClipQc(qc) {
   return qc;
 }
 
+// Text overlays written in the script: an overlay/on-screen-text table, plus quoted text in each scene's
+// "Editing:" notes. Tagged source: 'script' so a reload can replace them without touching manual ones.
+function scriptOverlays(md) {
+  const list = [...parseOverlays(md), ...editingOverlays(parseScript(md).scenes)];
+  const seen = new Set();
+  return list.filter((o) => { const k = `${o.text}|${o.start}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .map((o, i) => ({ id: `ov-${Date.now()}-${i}`, ...o, source: 'script' }));
+}
+
 const mdSheet = (c) => ({ sheetPrompt: c.sheetPrompt || null, locked: c.locked || null, sheetSpec: c.sheetSpec || null, description: c.description || '' });
 
 export class Pipeline {
@@ -286,8 +295,7 @@ export class Pipeline {
     if (source.type === 'claude') this.p.claudeSource = { url: source.url, tab: source.tab };
     this.p.cast = parseCast(md);
     this.p.draftScenes = parsed.scenes.map((s) => ({ ...s, lyrics: s.lyrics || lyrics[s.number] || '' }));
-    const parsedOverlays = parseOverlays(md).map((o, i) => ({ id: `ov-${Date.now()}-${i}`, ...o }));
-    if (!this.p.overlays.length) this.p.overlays = parsedOverlays;
+    if (!this.p.overlays.length) this.p.overlays = scriptOverlays(md);
     this.p.timing = null;
     this.p.scenesLoadedAt = null;
     // Seed characters from the cast (keeps existing sheets/elements by name).
@@ -409,7 +417,11 @@ export class Pipeline {
   // Re-reads the script .md first (so edits to the file and parser improvements are picked up), then
   // builds the production scene list, keeping images/clips already made for unchanged scenes.
   loadScenes({ reparse = true } = {}) {
-    if (reparse && this.p?.script?.file && fs.existsSync(this.p.script.file)) return this.reparseScript();
+    if (reparse && this.p?.script?.file && fs.existsSync(this.p.script.file)) {
+      const r = this.reparseScript();
+      if (!(this.p.overlays || []).some((o) => o.source === 'script' || o.type === 'text')) this.reloadOverlays();
+      return r;
+    }
     this.need(this.p?.draftScenes?.length, 'Load the script first.');
     const prev = new Map(this.p.scenes.map((s) => [s.id, s]));
     this.p.scenes = this.p.draftScenes.map((d) => {
@@ -1169,6 +1181,18 @@ export class Pipeline {
     this.save();
   }
 
+  // Re-reads the overlays written in the script (.md). Replaces earlier script overlays; keeps logos/images and
+  // captions added by hand in Step 15.
+  reloadOverlays({ quiet = false } = {}) {
+    this.need(this.p?.script?.file && fs.existsSync(this.p.script.file), 'Load the script first.');
+    const fresh = scriptOverlays(fs.readFileSync(this.p.script.file, 'utf8'));
+    const kept = (this.p.overlays || []).filter((o) => o.source !== 'script');
+    this.p.overlays = [...kept, ...fresh].sort((a, b) => (+a.start) - (+b.start));
+    if (!quiet) this.log(`Overlays: ${fresh.length} from the script (${kept.length} added by hand kept)`);
+    this.save();
+    return fresh.length;
+  }
+
   // Words the person marked as correct in overlay captions (names, made-up song words).
   addSpellOk(word) {
     this.p.spellOk = [...new Set([...(this.p.spellOk || []), String(word)])];
@@ -1206,6 +1230,10 @@ export class Pipeline {
         }
         clips.sort((a, b) => a.start - b.start);
         if (clips.length) clips[0].start = 0;
+        if (!p.overlays.some((o) => o.type === 'text') && p.script?.file && fs.existsSync(p.script.file)) {
+          const n = this.reloadOverlays();
+          if (n) this.log(`Added ${n} on-screen text overlay(s) from the script's Editing notes`);
+        }
         const overlays = [];
         for (const o of p.overlays) {
           if (o.type === 'image') {

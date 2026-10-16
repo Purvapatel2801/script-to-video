@@ -212,6 +212,7 @@ function registerIpc() {
 
   // 15. overlays + final
   handle('overlays:set', (list) => P.setOverlays(list));
+  handle('overlays:reload', () => P.reloadOverlays());
   handle('spell:ok', (word) => { try { win?.webContents.session.addWordToSpellCheckerDictionary(word); } catch {} return P.addSpellOk(word); });
   handle('overlay:image', async () => {
     const f = await pick({ title: 'Choose a logo / image overlay', filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg'] }], properties: ['openFile'] });

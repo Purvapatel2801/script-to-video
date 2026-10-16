@@ -107,6 +107,15 @@ function buildScene(raw, index) {
   const video = [];
   const lyrics = [];
   let startImageText = '';
+  // "Editing:" notes anywhere in the scene block (inside or after the Video Prompt): on-screen text lives here.
+  const editing = [];
+  let inEditing = false;
+  for (const line of body) {
+    const m = line.match(/(?:^|[\s.;,])(?:\*\*|__)?\s*Editing\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?(.*)$/i);
+    if (m) { editing.push(m[1].replace(/\*\*/g, '').trim()); inEditing = true; continue; }
+    if (inEditing && /^(\s+|\s*[-*•]\s)/.test(line) && line.trim() && !/^\s*(?:[-*]\s*)?\**\s*(?:SHOT\s*\d+|[A-Z][A-Za-z /&()-]{1,30}:)/.test(line)) { editing.push(line.replace(/^\s*[-*•]\s*/, '').replace(/\*\*/g, '').trim()); continue; }
+    inEditing = false;
+  }
   for (const line of body) {
     // "**Start image:** the last clean frame of Scene 8A (no new image needed)."
     const st = line.match(/^\s*(?:[-*]\s*)?(?:\*\*|__)?\s*Start\s+(?:image|frame)\s*:?\s*(?:\*\*|__)?\s*:?\s*(.+)$/i);
@@ -164,6 +173,7 @@ function buildScene(raw, index) {
     sceneNegative,
     lyrics: lyrics.join(' '),
     startImage,
+    editing: [...new Set(editing.filter(Boolean))].join('\n'),
   };
 }
 
@@ -383,6 +393,51 @@ export function parseLyrics(markdown) {
 }
 
 // Overlays from a table under an "Overlays" / "On-Screen Text" heading: Text | Start | End | Position
+// On-screen text written in each scene's "Editing:" notes, e.g.
+//   Editing: caption "Gobble gobble!" top (0.5–3 s); name chip "Gobbles" lower third
+// A quoted phrase becomes a text overlay when the note talks about text (caption, chip, title, card, label,
+// overlay, on-screen, text, word); quotes next to sound words (SFX, sound, moo…) are skipped. Times: a window
+// right after the quote — "(0.5–3 s)" relative to the scene, "(1:21–1:24)" absolute, "at 2 s" — else the whole
+// scene. Position: top / center / bottom / lower third, else bottom.
+const TEXT_WORDS = /\b(captions?|chips?|titles?|cards?|labels?|overlays?|on[- ]screen|text|words?|subtitles?|banner|pop[- ]?up)\b/i;
+const SOUND_WORDS = /\b(sfx|sound|audio|moo|beep|honk|siren|music|song|sings?|voice|whoosh|ding|clap)\b/i;
+export function editingOverlays(scenes) {
+  const out = [];
+  for (const s of scenes) {
+    if (!s.editing) continue;
+    const range = sceneRange(s);
+    const sceneStart = range ? range.start : null;
+    const sceneEnd = range ? range.end : (sceneStart != null && s.duration ? sceneStart + s.duration : null);
+    // One clause per overlay instruction: split on new lines, ";" and sentence ends (not decimals like 0.5).
+    for (const note of s.editing.split(/\n|;\s*|\.\s+(?=[A-Z])/)) {
+      if (!TEXT_WORDS.test(note) || (SOUND_WORDS.test(note) && !TEXT_WORDS.test(note.replace(/["“][^"”]*["”]/g, '')))) continue;
+      for (const m of note.matchAll(/["“]([^"”]{1,80})["”]/g)) {
+        const before = note.slice(0, m.index);
+        const after = note.slice(m.index + m[0].length, m.index + m[0].length + 60);
+        if (SOUND_WORDS.test(before) && !TEXT_WORDS.test(before)) continue;
+        let start = null, end = null;
+        const win = after.match(/^\s*[,(]?\s*(?:at\s+|from\s+)?(\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?)\s*s?\s*(?:[–—-]|to)\s*(\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?)\s*s?/i)
+          || after.match(/\((\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?)\s*s?\s*[–—-]\s*(\d+:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?)\s*s?\)/);
+        if (win) {
+          const a = parseTime(win[1]), b = parseTime(win[2]);
+          const abs = win[1].includes(':');
+          start = abs ? a : (sceneStart ?? 0) + a;
+          end = abs ? b : (sceneStart ?? 0) + b;
+        } else {
+          const at = after.match(/^\s*[,(]?\s*at\s+(\d+(?:\.\d+)?)\s*s/i);
+          if (at && sceneStart != null) { start = sceneStart + parseFloat(at[1]); end = Math.min(sceneEnd ?? start + 3, start + 3); }
+        }
+        if (start == null) { if (sceneStart == null) continue; start = sceneStart + 0.3; end = (sceneEnd ?? sceneStart + 3) - 0.3; }
+        if (end <= start) end = start + 2;
+        const posText = `${before} ${after}`.toLowerCase();
+        const position = /lower[- ]?third/.test(posText) ? 'lower-third' : /\btop\b|upper/.test(posText) ? 'top' : /cent(er|re)|middle/.test(posText) ? 'center' : 'bottom';
+        out.push({ type: 'text', text: m[1].trim(), start: Math.round(start * 10) / 10, end: Math.round(end * 10) / 10, position, source: 'script', scene: s.number });
+      }
+    }
+  }
+  return out;
+}
+
 export function parseOverlays(markdown) {
   const out = [];
   for (const t of parseTables(markdown)) {
@@ -395,7 +450,7 @@ export function parseOverlays(markdown) {
     for (const r of t.rows) {
       const start = parseTime(r[si]); const end = parseTime(r[ei]);
       if (!r[ti] || start == null || end == null || /^\[/.test(r[ti])) continue;
-      out.push({ type: 'text', text: r[ti].replace(/^["“]|["”]$/g, ''), start, end, position: normPos(pi >= 0 ? r[pi] : '') });
+      out.push({ type: 'text', text: r[ti].replace(/^["“]|["”]$/g, ''), start, end, position: normPos(pi >= 0 ? r[pi] : ''), source: 'script' });
     }
   }
   return out;

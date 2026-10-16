@@ -77,3 +77,10 @@ test('stripEditing: "Editing:" notes are not sent to Kling', async () => {
   assert.doesNotMatch(composeVideoPrompt({ videoPrompt: vp }, 'blurry'), /Editing|hard cut/);
   assert.equal(stripEditing('Subject: Milo is editing a photo.'), 'Subject: Milo is editing a photo.');
 });
+
+test('editingOverlays: on-screen text from scene "Editing:" notes', async () => {
+  const { parseScript, editingOverlays } = await import('../src/parser.js');
+  const md = '# Ep\n\n### Scene 3 — Monday — 0:21.0–0:28.0 (generate 7s)\n\n**Video Prompt**\n\n```\nSubject: Milo\nSHOT 1 (0–7 s): wave.\nEditing: day chip "MONDAY" top (0.5–3 s); real SFX "moo" at 2 s. Name chip "Milo" at 4 s\nNo lip sync.\n```\n\n**Editing:** caption "Happy Monday!" lower third\n';
+  const ov = editingOverlays(parseScript(md).scenes).map((o) => [o.text, o.start, o.end, o.position]);
+  assert.deepEqual(ov, [['MONDAY', 21.5, 24, 'top'], ['Milo', 25, 28, 'bottom'], ['Happy Monday!', 21.3, 27.7, 'lower-third']]);
+});
