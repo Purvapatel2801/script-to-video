@@ -91,11 +91,17 @@ function lightbox(file) {
   const lb = h('div.lightbox', { onclick: () => lb.remove() }, h('img', { src: fileUrl(file) }));
   document.body.append(lb);
 }
+// Elapsed time as mm:ss; every .timer[data-since] on screen ticks once a second.
+const mmss = (sec) => `${String(Math.floor(Math.max(0, sec) / 60)).padStart(2, '0')}:${String(Math.floor(Math.max(0, sec) % 60)).padStart(2, '0')}`;
+const timer = (since, cls = '') => h(`span.timer${cls}`, { 'data-since': since || Date.now() }, mmss((Date.now() - (since || Date.now())) / 1000));
+setInterval(() => { for (const el of document.querySelectorAll('.timer[data-since]')) el.textContent = mmss((Date.now() - Number(el.dataset.since)) / 1000); }, 1000);
+// Big ⏱ mm:ss shown in the picture area while an image/clip/sheet is being made.
+const generatingBox = (job, what) => h('div.generating', h('div', '⏱ ', timer(job?.at, '.big')), h('div.small', `Generating ${what}${job?.attempt ? ` v${job.attempt}` : ''}${job?.detail ? ` — ${job.detail}` : ''}…`));
 const statusLine = (job, what) => {
   if (!job) return h('span.status', `No ${what} yet`);
-  if (job.status === 'running') return h('span.status.running', `Generating ${what}${job.attempt ? ` v${job.attempt}` : ''}${job.detail ? ` (${job.detail})` : ''}…`);
+  if (job.status === 'running') return h('span.status.running', '⏱ ', timer(job.at), ` · Generating ${what}${job.attempt ? ` v${job.attempt}` : ''}${job.detail ? ` (${job.detail})` : ''}…`);
   if (job.status === 'error' || job.status === 'interrupted') return h('span.status.error', job.error || job.status);
-  return h('span.status.done', `${what} v${job.attempt || 1} ready`);
+  return h('span.status.done', `${what} v${job.attempt || 1} ready${job.took != null ? ` · took ${mmss(job.took)}` : ''}`);
 };
 const lintList = (items = []) => items.length ? h('ul.lint', items.map((l) => h(`li.${l.level}`, l.msg))) : h('div.small.ok', '✓ No problems found');
 // Step 11 warnings with an Ignore / Un-ignore button for ones the script means on purpose.
@@ -318,7 +324,8 @@ const VIEWS = {
           c.elementName && h('div.small.muted', `Script element: ${c.elementName}`),
           h('label.small.muted', 'Higgsfield element'), picker(c),
           running && c.hfElement ? h('div.media', 'Loading element…')
-            : c.sheet?.files?.length ? h('div.thumbs', c.sheet.files.map((f) => h('img', { src: `${fileUrl(f)}?v=${c.sheet.at || 0}`, title: c.hfElement?.name || '', onclick: () => lightbox(f) }))) : h('div.media', running ? 'Working…' : 'No element or sheet yet'),
+            : c.sheet?.status === 'running' ? h('div.media', generatingBox(c.sheet, 'character sheet'))
+            : c.sheet?.files?.length ? h('div.thumbs', c.sheet.files.map((f) => h('img', { src: `${fileUrl(f)}?v=${c.sheet.at || 0}`, title: c.hfElement?.name || '', onclick: () => lightbox(f) }))) : h('div.media', c.sheet?.status === 'running' ? generatingBox(c.sheet, 'character sheet') : running ? 'Working…' : 'No element or sheet yet'),
           c.hfElement && h('div.small.muted', `${c.hfElement.name}${c.hfElement.description ? ` — ${c.hfElement.description}` : ''}`),
           c.hfElement && h(`div.small.${c.approved ? 'ok' : 'warn'}`, c.approved
             ? `✓ Used as the reference for ${c.name} in: ${scenesWith(c) || 'no scenes yet'}`
@@ -362,7 +369,7 @@ const VIEWS = {
         } }, `Generate all missing (${missing.length})`)),
       h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s) : h(`div.card${s.imageApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.image)),
-        h('div.media', s.image?.status === 'done' ? img(s.image.file) : statusLine(s.image, 'image')),
+        h('div.media', s.image?.status === 'done' ? img(s.image.file) : s.image?.status === 'running' ? generatingBox(s.image, 'image') : statusLine(s.image, 'image')),
         h('details', h('summary', 'Prompt & reference'),
           h('textarea', { value: s.imagePrompt, onchange: (e) => call('scene:update', s.id, { imagePrompt: e.target.value }) }),
           h('div.row.small', 'Set reference image', h('select', { onchange: (e) => call('scene:update', s.id, { refSceneId: e.target.value || null }) },
@@ -447,7 +454,7 @@ const VIEWS = {
       h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) on Kling? This uses credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`)),
       h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.clip)),
-        h('div.media', s.clip?.status === 'done' ? vid(s.clip.file) : (s.image?.file || s.sourceImage) ? img(s.image?.file || s.sourceImage) : 'No image'),
+        h('div.media', s.clip?.status === 'done' ? vid(s.clip.file) : s.clip?.status === 'running' ? generatingBox(s.clip, 'clip') : (s.image?.file || s.sourceImage) ? img(s.image?.file || s.sourceImage) : 'No image'),
         s.startImage && h('div.small.run', s.clip?.startFrom ? `First frame: ${s.clip.startFrom}` : reuseNote(s)),
         s.startStale && h('div.small.warn', `Scene ${s.sourceNumber}'s clip changed after this clip was made — regenerate so the motion continues smoothly.`),
         h('div.row', h('button', { disabled: !s.imageReady || busy(`clip:${s.id}`), onclick: () => (s.clip?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('clip:generate', s.id) }, s.clip?.status === 'done' ? 'Regenerate' : 'Generate clip'),
@@ -555,7 +562,7 @@ const VIEWS = {
         h('button.primary', { disabled: busy('final') || !p.song?.url, onclick: () => call('final:assemble', false) }, f?.status === 'done' ? 'Re-render final video' : 'Render final video'),
         unapproved.length ? h('span.warn', `Not approved: scenes ${unapproved.map((s) => s.number).join(', ')}`) : null,
         unapproved.length ? h('button.bad', { onclick: () => confirm('Render with unapproved clips? Scenes without a clip are skipped.') && call('final:assemble', true) }, 'Render anyway') : null,
-        f?.status === 'running' && h('span.status.running', `Working: ${f.step}…`),
+        f?.status === 'running' && h('span.status.running', '⏱ ', timer(f.at), ` · Working: ${f.step}…`),
         f?.status === 'error' && h('span.status.error', f.error)),
       f?.status === 'done' && h('div.box',
         h('h3', f.allPassed ? h('span.ok', '✓ Final video passed all QC checks') : h('span.err', '✗ Some QC checks failed')),

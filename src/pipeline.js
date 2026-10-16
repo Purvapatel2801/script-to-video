@@ -579,7 +579,7 @@ export class Pipeline {
           refs: [{ hfJobId: cover.jobId }],
         });
         const closeFile = await this.download(close.url, this.sub('characters', `${slug(c.name)}_closeup.png`));
-        c.sheet = { status: 'done', source: 'generated', provider: 'higgsfield', files: [coverFile, closeFile], hfJobIds: [cover.jobId, close.jobId], urls: [cover.url, close.url], at: Date.now(), prompt };
+        c.sheet = { status: 'done', took: Math.round((Date.now() - (c.sheet.at || Date.now())) / 1000), source: 'generated', provider: 'higgsfield', files: [coverFile, closeFile], hfJobIds: [cover.jobId, close.jobId], urls: [cover.url, close.url], at: Date.now(), prompt };
         c.hfElement = null;
         c.hfMatch = null;
         c.elementId = null; // new design → new element
@@ -806,7 +806,7 @@ export class Pipeline {
         const scenePrompt = viaPlaceholder.length ? this.withElementRefs(usePrompt, viaPlaceholder.map((c) => ({ id: c.hfElement.id, name: c.name, aliases: c.aliases }))) : usePrompt;
         const { url, jobId } = await this.higgsImage({ prompt: guide ? `${guide}\n\n${scenePrompt}` : scenePrompt, refs, onProgress: (pr) => { s.image.detail = pr.detail; this.touch(); } });
         const file = await this.download(url, this.sub('images', `${fileTag(s)}_v${n}.png`));
-        s.image = { ...s.image, status: 'done', url, file, jobId, prompt: usePrompt, at: Date.now() };
+        s.image = { ...s.image, status: 'done', took: Math.round((Date.now() - (s.image.at || Date.now())) / 1000), url, file, jobId, prompt: usePrompt, at: Date.now() };
         s.imageAttempts = [...(s.imageAttempts || []), { n, file, url, jobId, provider: 'higgsfield', prompt: usePrompt, at: Date.now() }];
         this.log(`Scene ${s.number}: image v${n} ready (${s.image.model})`);
       } catch (err) {
@@ -971,7 +971,7 @@ export class Pipeline {
         this.touch();
         const url = await gen.klingWait(gid, 'video', (pr) => { s.clip.detail = pr.detail; this.touch(); });
         const file = await this.download(url, this.sub('clips', `${fileTag(s)}_v${n}.mp4`));
-        s.clip = { ...s.clip, status: 'done', url, file, prompt: basePrompt, at: Date.now() };
+        s.clip = { ...s.clip, status: 'done', took: Math.round((Date.now() - (s.clip.at || Date.now())) / 1000), url, file, prompt: basePrompt, at: Date.now() };
         s.clipAttempts = [...(s.clipAttempts || []), { n, file, url, prompt: basePrompt, at: Date.now() }];
         this.log(`Scene ${s.number}: clip v${n} ready`);
       } catch (err) {
@@ -1140,7 +1140,7 @@ export class Pipeline {
           });
         }
         const allPassed = result.checks.every((c) => c.pass) && (!visual || visual.pass);
-        p.final = { status: 'done', file, url: upload.url, checks: result.checks, lufs: result.lufs, truePeak: result.true_peak, duration: result.duration, visual, sheets: sheetFiles, allPassed, at: Date.now() };
+        p.final = { status: 'done', took: Math.round((Date.now() - (p.final.at || Date.now())) / 1000), file, url: upload.url, checks: result.checks, lufs: result.lufs, truePeak: result.true_peak, duration: result.duration, visual, sheets: sheetFiles, allPassed, at: Date.now() };
         this.log(`Final video ready: ${file} — ${allPassed ? 'all QC checks passed' : 'some QC checks failed'}`);
       } catch (err) {
         p.final = { ...p.final, status: 'error', error: err.message };

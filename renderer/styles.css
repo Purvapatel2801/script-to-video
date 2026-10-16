@@ -130,3 +130,6 @@ pre.suggest { margin: 0; white-space: pre-wrap; font: inherit; }
 .card.reuse { border-style: dashed; }
 textarea.tall { min-height: 160px; }
 .pill.nowrap, .right .pill { white-space: nowrap; }
+.generating { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; height: 100%; text-align: center; padding: 12px; }
+.timer { font-variant-numeric: tabular-nums; }
+.timer.big { font-size: 28px; font-weight: 600; color: var(--run); }
