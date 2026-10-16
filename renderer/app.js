@@ -278,6 +278,7 @@ const VIEWS = {
       const label = { script: 'named in script', exact: 'exact name', picked: 'picked', saved: 'saved', suggested: 'suggested — confirm', selected: 'selected — confirm' }[c.hfMatch] || c.hfMatch;
       return h(`span.pill.${c.approved ? 'ok' : 'warn'}`, `Higgsfield: ${c.hfElement.name} · ${label}`);
     };
+    const scenesWith = (c) => p.scenes.filter((s) => (s.characters || []).includes(c.id)).map((s) => s.number).join(', ');
     const picker = (c) => {
       const cand = new Set((c.hfCandidates || []).map((x) => x.id));
       const opt = (e) => h('option', { value: e.id, selected: c.hfElement?.id === e.id }, `${e.name}${e.category ? ` (${e.category})` : ''}`);
@@ -300,7 +301,12 @@ const VIEWS = {
           h('header', h('h3', c.name), h('span.right', matchPill(c))),
           c.elementName && h('div.small.muted', `Script element: ${c.elementName}`),
           h('label.small.muted', 'Higgsfield element'), picker(c),
-          c.sheet?.files?.length ? h('div.thumbs', c.sheet.files.map((f) => h('img', { src: fileUrl(f), onclick: () => lightbox(f) }))) : h('div.media', running ? 'Working…' : 'No element or sheet yet'),
+          running && c.hfElement ? h('div.media', 'Loading element…')
+            : c.sheet?.files?.length ? h('div.thumbs', c.sheet.files.map((f) => h('img', { src: `${fileUrl(f)}?v=${c.sheet.at || 0}`, title: c.hfElement?.name || '', onclick: () => lightbox(f) }))) : h('div.media', running ? 'Working…' : 'No element or sheet yet'),
+          c.hfElement && h('div.small.muted', `${c.hfElement.name}${c.hfElement.description ? ` — ${c.hfElement.description}` : ''}`),
+          c.hfElement && h(`div.small.${c.approved ? 'ok' : 'warn'}`, c.approved
+            ? `✓ Used as the reference for ${c.name} in: ${scenesWith(c) || 'no scenes yet'}`
+            : `Preview only — click “Use this element” to use it for ${c.name} in: ${scenesWith(c) || 'no scenes yet'}`),
           c.sheet?.status === 'error' && h('div.status.error', c.sheet.error),
           h('details', h('summary', 'Description / kind'),
             h('div.row', h('select', { onchange: (e) => call('char:update', c.id, { kind: e.target.value }) },

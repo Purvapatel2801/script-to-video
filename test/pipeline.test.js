@@ -124,7 +124,7 @@ test('pipeline: folder → script → scenes → characters → images → clips
   await pl.scanCharacters();
   const milo = pl.character('char-milo'); const pip = pl.character('char-pip');
   assert.deepEqual([milo.hfElement.name, milo.hfMatch, milo.approved], ['Milo-Sheet', 'exact', true]);
-  assert.match(milo.sheet.files[0], /Milo_hf-element\.png$/);
+  assert.match(milo.sheet.files[0], /Milo_hf-element-Milo-Sheet\.png$/);
   assert.equal(fs.readFileSync(milo.sheet.files[0], 'utf8'), 'https://cdn/hf_milo.png', 'full-size PNG, not the _min.webp preview');
   assert.deepEqual([pip.hfElement.name, pip.hfMatch, pip.approved], ['Pip-Diwali-Sheet', 'suggested', false], 'outfit variant only suggested');
   assert.equal(pl.stepStates().characters, 'warn');

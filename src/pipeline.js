@@ -440,7 +440,7 @@ export class Pipeline {
   // used straight away; loose matches (e.g. Milo → Milo-Diwali-Sheet) are only suggested until approved.
   async scanCharacters() {
     return this.task('characters:scan', 'Scanning characters', async () => {
-      const files = fs.readdirSync(this.sub('characters')).filter((f) => /\.(png|jpe?g)$/i.test(f) && !/_hf-element\.png$/i.test(f));
+      const files = fs.readdirSync(this.sub('characters')).filter((f) => /\.(png|jpe?g)$/i.test(f) && !/_hf-element[\w.-]*\.png$/i.test(f));
       let elements = [];
       try {
         elements = await this.listHiggsElements();
@@ -467,9 +467,10 @@ export class Pipeline {
 
   // Binds a Higgsfield element to a character and downloads its full-size picture as the sheet.
   async useHiggsElement(c, el, how = 'picked') {
-    const file = this.sub('characters', `${slug(c.name)}_hf-element.png`);
+    // One file per element, so switching elements never shows a cached picture of the previous one.
+    const file = this.sub('characters', `${slug(c.name)}_hf-element-${String(el.name || el.id).replace(/[^\w-]+/g, '_')}.png`);
     try { await this.download(el.cover, file); } catch { await this.download(el.preview, file); }
-    c.hfElement = { id: el.id, name: el.name, mediaIds: el.medias.map((m) => m.id), cover: el.cover, preview: el.preview };
+    c.hfElement = { id: el.id, name: el.name, description: el.description || '', mediaIds: el.medias.map((m) => m.id), cover: el.cover, preview: el.preview };
     c.hfMatch = how;
     c.sheet = { status: 'done', source: 'hf-element', files: [file], hfJobIds: el.medias.map((m) => m.id), at: Date.now() };
     // Elements named by the script or matching exactly are already-approved designs; suggestions need a human OK.
