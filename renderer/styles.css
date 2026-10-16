@@ -128,3 +128,4 @@ fieldset label.check { display: flex; }
 .preview-info { overflow-wrap: anywhere; min-width: 0; }
 pre.suggest { margin: 0; white-space: pre-wrap; font: inherit; }
 .card.reuse { border-style: dashed; }
+textarea.tall { min-height: 160px; }

@@ -29,3 +29,16 @@ test('helpers', () => {
   assert.equal(fullImageUrl('https://cdn/u/hf_1_abc_min.webp'), 'https://cdn/u/hf_1_abc.png');
   assert.equal(LIB[0].cover, 'https://cdn/x/hf_0.png');
 });
+
+test('parseCast: sheet prompt blocks from the .md', async () => {
+  const { parseCast } = await import('../src/parser.js');
+  const md = [
+    '```', 'CHARACTER REFERENCE SHEET — Gobbles the Turkey', '1. PROFILE: dancing turkey.', '8. DO NOT CHANGE: red wattle.', '```', '',
+    '```', 'Locked description: Gobbles, a round brown turkey with a fan of orange and gold tail feathers', '```', '',
+    '**Gobbles turnaround prompt**', '', '```', '3D CGI stylized animation, turnaround sheet on a light background', '```',
+  ].join('\n');
+  const g = parseCast(md).find((c) => c.name === 'Gobbles the Turkey');
+  assert.match(g.sheetSpec, /DO NOT CHANGE: red wattle/);
+  assert.match(g.locked, /^Gobbles, a round brown turkey/);
+  assert.match(g.sheetPrompt, /^3D CGI stylized animation/);
+});

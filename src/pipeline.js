@@ -92,6 +92,8 @@ export function findRisk(text, re, { near } = {}) {
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const mdSheet = (c) => ({ sheetPrompt: c.sheetPrompt || null, locked: c.locked || null, sheetSpec: c.sheetSpec || null, description: c.description || '' });
+
 export class Pipeline {
   constructor({ hub, getSettings, getApiKey, log = () => {}, emit = () => {} }) {
     this.hub = hub;
@@ -150,7 +152,8 @@ export class Pipeline {
         sourceImage: src?.image?.file || null,
         startStale: !!(s.startImage?.mode === 'lastFrame' && s.clip?.status === 'done' && s.startFrame && src?.clip?.file && s.startFrame.fromClip !== src.clip.file) };
     });
-    return { ...this.p, scenes, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
+    const characters = this.p.characters.map((c) => ({ ...c, sheetPromptPreview: this.sheetPromptFor(c), sheetPromptFrom: c.sheetPromptOverride ? 'edited' : c.md?.locked || c.md?.sheetSpec || c.md?.sheetPrompt ? 'md' : 'name' }));
+    return { ...this.p, scenes, characters, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
   }
 
   sub(...parts) { return path.join(this.p.dir, ...parts); }
@@ -187,7 +190,7 @@ export class Pipeline {
     st.scenes = !p?.script ? 'blocked' : p.scenesLoadedAt ? 'done' : 'ready';
     const sceneGate = p?.scenesLoadedAt ? null : 'blocked';
     st.imagePrompts = sceneGate || (p.imageScanAt ? (any((s) => s.lint?.image?.some((l) => l.level === 'error')) ? 'warn' : 'done') : 'ready');
-    st.characters = sceneGate || (p.characters.length && p.characters.every((c) => c.approved && c.sheet?.files?.length) ? 'done' : p.characters.some((c) => c.hfMatch === 'suggested' && !c.approved) ? 'warn' : 'ready');
+    st.characters = sceneGate || (p.characters.length && p.characters.every((c) => c.approved && c.sheet?.files?.length) ? 'done' : p.characters.some((c) => c.hfElement && !c.approved) ? 'warn' : 'ready');
     const own = (fn) => (s) => (s.startImage ? true : fn(s));
     st.images = sceneGate || (all(own((s) => s.image?.status === 'done')) ? 'done' : any((s) => s.image?.status === 'running') ? 'running' : 'ready');
     st.imageQc = sceneGate || (all(own((s) => s.image?.qc?.pass)) ? 'done' : any((s) => s.image?.qc && !s.image.qc.pass) ? 'warn' : 'ready');
@@ -223,6 +226,8 @@ export class Pipeline {
       if (!this.p.characters.some((x) => x.name.toLowerCase() === c.name.toLowerCase())) {
         this.p.characters.push({ id: `char-${slug(c.name).toLowerCase()}`, name: c.name, aliases: c.aliases || [c.name], elementName: c.elementName || null, kind: c.kind || 'Characters', description: c.description || '', sheet: null, elementId: null, approved: false });
       }
+      const ch = this.p.characters.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+      ch.md = mdSheet(c);
     }
     this.log(`Script loaded: ${parsed.scenes.length} scenes, ${this.p.cast.length} cast members, ${Object.keys(lyrics).length} lyric anchors`);
     this.save();
@@ -318,7 +323,7 @@ export class Pipeline {
     this.p.cast = parseCast(md);
     for (const c of this.p.cast) {
       const ch = this.p.characters.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
-      if (ch) Object.assign(ch, { aliases: c.aliases || ch.aliases, elementName: c.elementName || ch.elementName || null });
+      if (ch) Object.assign(ch, { aliases: c.aliases || ch.aliases, elementName: c.elementName || ch.elementName || null, md: mdSheet(c) });
     }
     this.p.draftScenes = parsed.scenes.map((s) => ({ ...s, lyrics: s.lyrics || lyrics[s.number] || '' }));
     if (this.p.scenesLoadedAt || loadScenes) this.loadScenes({ reparse: false });
@@ -411,7 +416,7 @@ export class Pipeline {
 
   updateCharacter(id, patch) {
     const c = this.character(id);
-    for (const k of ['name', 'description', 'kind', 'elementId']) if (k in patch) c[k] = patch[k];
+    for (const k of ['name', 'description', 'kind', 'elementId', 'sheetPromptOverride']) if (k in patch) c[k] = patch[k] || (k === 'sheetPromptOverride' ? null : patch[k]);
     if ('elementId' in patch) this.bindElements();
     this.save();
   }
@@ -439,10 +444,11 @@ export class Pipeline {
       let elements = [];
       try {
         elements = await this.listHiggsElements();
-        this.p.hfElements = elements.map(({ id, name, category, preview, cover, description }) => ({ id, name, category, preview, cover, description }));
+        this.p.hfElements = elements.map(({ id, name, category, preview, cover, description, medias }) => ({ id, name, category, preview, cover, description, medias }));
         this.log(`Higgsfield Elements library: ${elements.length} completed element(s)`);
       } catch (err) { this.log(`Higgsfield Elements library unavailable: ${err.message}`); }
       for (const c of this.p.characters) {
+        this.refreshMdSheet(c);
         const r = elements.length ? matchElement(c, elements) : { best: null, candidates: [] };
         c.hfCandidates = r.candidates.slice(0, 8);
         if (r.best && (!c.hfElement || c.hfMatch === 'suggested') && c.sheet?.source !== 'generated') {
@@ -467,8 +473,9 @@ export class Pipeline {
     c.hfMatch = how;
     c.sheet = { status: 'done', source: 'hf-element', files: [file], hfJobIds: el.medias.map((m) => m.id), at: Date.now() };
     // Elements named by the script or matching exactly are already-approved designs; suggestions need a human OK.
-    c.approved = how === 'script' || how === 'exact' || how === 'picked';
-    this.log(`${c.name}: Higgsfield element ${el.name}${how === 'suggested' ? ' (suggested — please confirm)' : ''}`);
+    // Elements picked by hand show their image first and are approved with "Use this element".
+    c.approved = how === 'script' || how === 'exact';
+    this.log(`${c.name}: Higgsfield element ${el.name}${c.approved ? '' : ' — click "Use this element" to confirm'}`);
   }
 
   async pickHiggsElement(id, elementId) {
@@ -479,10 +486,17 @@ export class Pipeline {
         if (c.sheet?.source === 'hf-element') c.sheet = null;
         return;
       }
-      const res = await this.hub.call('higgsfield', 'manage_reference_elements', { action: 'get', element_id: elementId });
-      const el = normalizeElement(res.element || res);
-      this.need(el.cover, 'That element has no image.');
-      await this.useHiggsElement(c, el, 'picked');
+      let el = null;
+      try {
+        const res = await this.hub.call('higgsfield', 'manage_reference_elements', { action: 'get', element_id: elementId });
+        el = normalizeElement(res.items?.[0] || res.element || res);
+      } catch (err) { this.log(`Higgsfield element lookup failed (${err.message}); using the scanned copy`); }
+      if (!el?.cover) {
+        const cached = (this.p.hfElements || []).find((e) => e.id === elementId);
+        if (cached?.medias?.length) el = normalizeElement({ ...cached, status: 'completed' });
+      }
+      this.need(el?.cover, 'That Higgsfield element has no image.');
+      await this.useHiggsElement(c, el, 'selected');
     });
   }
 
@@ -517,11 +531,9 @@ export class Pipeline {
       c.approved = false;
       this.touch();
       try {
-        const lock = this.p.script?.charStyleLock || this.p.script?.sceneStyleLock || 'Bright pastel 3D cartoon style for toddlers, soft lighting, clean shapes.';
-        const prompt = `${lock} Character reference sheet of ${c.name}${c.description ? `: ${c.description.replace(/\s+/g, ' ').slice(0, 1500)}` : ''}. `
-          + 'Plain light background, same lighting and scale: full-body turnaround front, three-quarter, side and back views in one row, '
-          + 'plus a row of head close-ups with toddler-safe expressions (happy, curious, calm, proud). Closed-mouth smiles. '
-          + 'No text, no labels, no letters, no watermark.';
+        this.refreshMdSheet(c);
+        const prompt = this.sheetPromptFor(c);
+        this.log(`${c.name}: sheet prompt ${c.sheetPromptOverride ? '(edited)' : c.md?.locked || c.md?.sheetSpec ? 'from the .md' : '(no .md description found — built from the name)'}`);
         const cover = await this.higgsImage({ prompt });
         const coverFile = await this.download(cover.url, this.sub('characters', `${slug(c.name)}_sheet.png`));
         // Second view (Kling elements need a cover plus 1–3 extra images).
@@ -546,7 +558,31 @@ export class Pipeline {
     const c = this.character(id);
     this.need(!approved || c.sheet?.files?.length, 'Generate or add a sheet first.');
     c.approved = approved;
+    if (approved && c.hfElement && (c.hfMatch === 'selected' || c.hfMatch === 'suggested')) c.hfMatch = 'picked';
     this.save();
+  }
+
+  // Re-reads this character's sheet blocks from the current .md.
+  refreshMdSheet(c) {
+    try {
+      const md = fs.readFileSync(this.p.script.file, 'utf8');
+      const hit = parseCast(md).find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+      if (hit) c.md = mdSheet(hit);
+    } catch { /* keep the stored copy */ }
+  }
+
+  // Character sheet prompt built from the .md: turnaround/style prompt + locked description + the
+  // CHARACTER REFERENCE SHEET block. An edited prompt in the app wins.
+  sheetPromptFor(c) {
+    if (c.sheetPromptOverride) return c.sheetPromptOverride;
+    const md = c.md || {};
+    const flat = (t) => String(t || '').replace(/\s*\n\s*/g, ' ').trim();
+    const style = flat(md.sheetPrompt || this.p.script?.charStyleLock || this.p.script?.sceneStyleLock || 'Bright pastel 3D cartoon style for toddlers, soft lighting, clean shapes, character reference turnaround sheet on a solid light-colored background');
+    const subject = flat(md.locked || c.description || md.description) || c.name;
+    const layout = md.sheetSpec
+      ? `Sheet layout and details: ${flat(md.sheetSpec)}`
+      : 'Plain light background, same lighting and scale: full-body turnaround front, three-quarter, side and back views in one row, plus a row of head close-ups with toddler-safe expressions (happy, curious, calm, proud). Closed-mouth smiles.';
+    return `${style.replace(/[.\s]+$/, '')}. Character reference sheet of ${c.name}: ${subject.replace(/[.\s]+$/, '')}. ${layout} No text, no labels, no letters, no watermark.`;
   }
 
   async createElement(id) {

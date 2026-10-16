@@ -275,8 +275,8 @@ const VIEWS = {
     const kling = !!S.settings.bindKlingElements;
     const matchPill = (c) => {
       if (!c.hfElement) return c.sheet?.files?.length ? h('span.pill', c.sheet.source === 'generated' ? 'generated sheet' : 'folder sheet') : h('span.pill.warn', 'no element');
-      const label = { script: 'named in script', exact: 'exact name', picked: 'picked', saved: 'saved', suggested: 'suggested — confirm' }[c.hfMatch] || c.hfMatch;
-      return h(`span.pill.${c.hfMatch === 'suggested' ? 'warn' : 'ok'}`, `Higgsfield: ${c.hfElement.name} · ${label}`);
+      const label = { script: 'named in script', exact: 'exact name', picked: 'picked', saved: 'saved', suggested: 'suggested — confirm', selected: 'selected — confirm' }[c.hfMatch] || c.hfMatch;
+      return h(`span.pill.${c.approved ? 'ok' : 'warn'}`, `Higgsfield: ${c.hfElement.name} · ${label}`);
     };
     const picker = (c) => {
       const cand = new Set((c.hfCandidates || []).map((x) => x.id));
@@ -296,7 +296,7 @@ const VIEWS = {
       h('div.grid', p.characters.map((c) => {
         const running = busy(`char:${c.id}`);
         const own = c.sheet?.source === 'generated' || c.sheet?.source === 'folder';
-        return h(`div.card${c.approved ? '.approved' : c.hfMatch === 'suggested' ? '.failed' : ''}`,
+        return h(`div.card${c.approved ? '.approved' : c.hfElement ? '.failed' : ''}`,
           h('header', h('h3', c.name), h('span.right', matchPill(c))),
           c.elementName && h('div.small.muted', `Script element: ${c.elementName}`),
           h('label.small.muted', 'Higgsfield element'), picker(c),
@@ -305,9 +305,14 @@ const VIEWS = {
           h('details', h('summary', 'Description / kind'),
             h('div.row', h('select', { onchange: (e) => call('char:update', c.id, { kind: e.target.value }) },
               ['Characters', 'Animals', 'Items', 'Costumes', 'Scenes', 'Others'].map((k) => h('option', { selected: c.kind === k }, k)))),
-            h('textarea.short', { placeholder: 'Description used for a generated sheet (from the script\'s CHARACTER REFERENCE SHEET block)', value: c.description, onchange: (e) => call('char:update', c.id, { description: e.target.value }) })),
+            h('textarea.short', { placeholder: 'Description (from the script\'s locked description / CHARACTER REFERENCE SHEET block)', value: c.description, onchange: (e) => call('char:update', c.id, { description: e.target.value }) })),
+          !c.hfElement && h('details', { open: !c.sheet?.files?.length },
+            h('summary', `Sheet prompt — ${{ md: 'from the .md', edited: 'edited', name: 'no .md description found' }[c.sheetPromptFrom]}`),
+            h('textarea.tall', { value: c.sheetPromptPreview, onchange: (e) => call('char:update', c.id, { sheetPromptOverride: e.target.value.trim() === '' ? null : e.target.value }) }),
+            c.sheetPromptFrom === 'edited' ? h('button.link', { onclick: () => call('char:update', c.id, { sheetPromptOverride: null }) }, 'Reset to the .md prompt') : null,
+            h('div.small.muted', `Generates with Higgsfield · ${[S.settings.imageModel, S.settings.imageModel === 'gpt_image_2_5' ? S.settings.imageVariant : null, S.settings.imageAspect, S.settings.imageResolution, S.settings.imageQuality].filter(Boolean).join(' · ')}`)),
           h('div.row',
-            h(c.approved ? 'button.good' : 'button.primary', { disabled: !c.sheet?.files?.length, onclick: () => call('char:approve', c.id, !c.approved) }, c.approved ? 'Approved ✓' : c.hfMatch === 'suggested' ? 'Use this element' : 'Approve'),
+            h(c.approved ? 'button.good' : 'button.primary', { disabled: !c.sheet?.files?.length, onclick: () => call('char:approve', c.id, !c.approved) }, c.approved ? 'Approved ✓' : c.hfElement ? 'Use this element' : 'Approve'),
             h('button', { disabled: running, onclick: () => (c.sheet?.files?.length && !confirm('Generate a new sheet on Higgsfield? This uses credits and replaces the current design.')) || call('char:sheet', c.id) }, c.sheet?.source === 'generated' ? 'Regenerate sheet' : 'Generate sheet'),
             own && c.approved && !c.hfElement ? h('button', { disabled: running, onclick: () => call('char:hfsave', c.id) }, 'Save to Higgsfield Elements') : null,
             kling ? h('button', { disabled: !c.approved || running, onclick: () => call('char:element', c.id) }, c.elementId ? 'Re-create Kling element' : 'Kling element (clips)') : null));

@@ -283,7 +283,7 @@ export function parseCast(rawMarkdown) {
   while ((m = re.exec(text))) {
     const name = cleanName(m[1]);
     if (/^\[/.test(m[1].trim())) continue; // unfilled template placeholder
-    add(name, { description: m[2].trim().slice(0, 3000), kind: kindOf(m[2]) });
+    add(name, { description: m[2].trim().slice(0, 3000), sheetSpec: m[2].trim().slice(0, 3000), kind: kindOf(m[2]) });
   }
   // Fenced "locked descriptions": a block that opens with the name ("Milo, the cheerful…" or "Locked description: the Fire Truck, …").
   const fences = [...text.matchAll(/```[^\n]*\n([\s\S]*?)\n\s*```/g)].map((m) => m[1].trim());
@@ -291,7 +291,14 @@ export function parseCast(rawMarkdown) {
   for (const c of list) {
     const alias = shortName(c.name);
     const hit = fences.find((f) => new RegExp(`^(?:Locked description:\\s*)?(?:the\\s+)?(?:${escape(c.name)}|${escape(alias)})\\b`, 'i').test(f));
-    if (hit && (!c.description || c.description.length < hit.length)) c.description = hit.replace(/^Locked description:\s*/i, '').slice(0, 3000);
+    if (hit) c.locked = hit.replace(/^Locked description:\s*/i, '').slice(0, 3000);
+    if (hit && (!c.description || c.description.length < hit.length)) c.description = c.locked;
+  }
+  // "**Fire Truck turnaround prompt**" (or "… character sheet prompt") followed by a fenced prompt.
+  for (const m of text.matchAll(/\*\*([^*\n]+?)\s+(?:turnaround|character[- ]sheet|reference[- ]sheet|sheet)\s+prompt:?\*\*:?\s*\n+```[^\n]*\n([\s\S]*?)\n\s*```/gi)) {
+    const label = cleanName(m[1]).toLowerCase();
+    const c = list.find((x) => x.name.toLowerCase() === label || shortName(x.name).toLowerCase() === shortName(label));
+    if (c) c.sheetPrompt = m[2].trim().slice(0, 3000);
   }
   // Element names given in the script: "### Fire Truck — element: FireTruck-Sheet".
   for (const m of text.matchAll(/^#{2,6}\s+(.+?)\s+[—–-]\s+elements?\s*:\s*`?([\w.-]+)`?\s*$/gim)) {

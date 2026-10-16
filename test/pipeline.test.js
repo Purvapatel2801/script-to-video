@@ -59,6 +59,7 @@ function mockHub() {
         case 'kling.element_list': return { elements: [{ id: '777', name: 'Milo' }] };
         case 'higgsfield.manage_reference_elements':
           if (args.action === 'create') return { id: 'hf-new-pip', name: args.name, status: 'completed', medias: args.medias };
+          if (args.action === 'get') return { items: [{ id: args.element_id, name: 'Pip-Travel', status: 'completed', created_at: 3, medias: [{ id: 'job-pip-travel', url: 'https://cdn/hf_pipt_min.webp', type: 'image_job' }] }], next_cursor: null };
           return { items: [
             { id: 'hf-pip-diwali', name: 'Pip-Diwali-Sheet', status: 'completed', created_at: 2, medias: [{ id: 'job-pip-diwali', url: 'https://cdn/hf_pipd_min.webp', type: 'image_job' }] },
             { id: 'hf-milo', name: 'Milo-Sheet', status: 'completed', created_at: 1, medias: [{ id: 'job-milo', url: 'https://cdn/hf_milo_min.webp', type: 'image_job' }] },
@@ -127,8 +128,16 @@ test('pipeline: folder → script → scenes → characters → images → clips
   assert.equal(fs.readFileSync(milo.sheet.files[0], 'utf8'), 'https://cdn/hf_milo.png', 'full-size PNG, not the _min.webp preview');
   assert.deepEqual([pip.hfElement.name, pip.hfMatch, pip.approved], ['Pip-Diwali-Sheet', 'suggested', false], 'outfit variant only suggested');
   assert.equal(pl.stepStates().characters, 'warn');
+  // Picking an element from the dropdown shows its picture; "Use this element" approves it.
+  await pl.pickHiggsElement('char-pip', 'hf-pip-travel');
+  assert.deepEqual([pip.hfElement.name, pip.hfMatch, pip.approved], ['Pip-Travel', 'selected', false]);
+  assert.equal(fs.readFileSync(pip.sheet.files[0], 'utf8'), 'https://cdn/hf_pipt.png');
+  pl.approveCharacter('char-pip');
+  assert.deepEqual([pip.hfMatch, pip.approved], ['picked', true]);
   await pl.createSheet('char-pip');
   assert.equal(pip.sheet.files.length, 2);
+  const sheetPrompt = hub.calls.filter((c) => c.tool === 'generate_image')[0].args.params.prompt;
+  assert.match(sheetPrompt, /Character reference sheet of Pip/);
   assert.equal(pip.hfElement, null);
   pl.approveCharacter('char-pip');
   await pl.saveHiggsElement('char-pip');
