@@ -115,6 +115,22 @@ const timer = (since, cls = '') => h(`span.timer${cls}`, { 'data-since': since |
 setInterval(() => { for (const el of document.querySelectorAll('.timer[data-since]')) el.textContent = mmss((Date.now() - Number(el.dataset.since)) / 1000); }, 1000);
 // Big ⏱ mm:ss shown in the picture area while an image/clip/sheet is being made.
 const generatingBox = (job, what) => h('div.generating', h('div', '⏱ ', timer(job?.at, '.big')), h('div.small', `Generating ${what}${job?.attempt ? ` v${job.attempt}` : ''}${job?.detail ? ` — ${job.detail}` : ''}…`));
+// "Edit prompt & regenerate": an inline editor under a finished image/clip. Drafts survive re-renders.
+const editing = new Map(); // key → draft text
+const editToggle = (key, prompt) => h('button', { onclick: () => { editing.has(key) ? editing.delete(key) : editing.set(key, prompt || ''); render(); } }, editing.has(key) ? 'Close editor' : 'Edit prompt & regenerate');
+const editPanel = (key, { label, onRun, credits }) => {
+  if (!editing.has(key)) return null;
+  const ta = h('textarea.tall', { value: editing.get(key), oninput: (e) => editing.set(key, e.target.value) });
+  return h('div.box.edit', h('div.small.muted', label), ta,
+    // mousedown + preventDefault: the textarea keeps focus, so a pending re-render can't swap the button mid-click.
+    h('div.row', h('button.primary', { onmousedown: (e) => e.preventDefault(), onclick: async () => {
+      const text = ta.value.trim();
+      if (!text) return toast('The prompt is empty.');
+      if (!confirm(`Regenerate with the edited prompt? This uses ${credits} credits.`)) return;
+      editing.delete(key);
+      await onRun(text);
+    } }, 'Regenerate with this prompt'), h('button', { onmousedown: (e) => e.preventDefault(), onclick: () => { editing.delete(key); render(); } }, 'Cancel')));
+};
 const queuedLine = (q, what) => h('span.status.running', `⏳ Queued #${q.pos || '?'} — the ${what} starts when a slot is free (waiting `, timer(q.at), ')');
 const statusLine = (job, what, queued) => {
   if (queued && job?.status !== 'running') return queuedLine(queued, what);
@@ -396,8 +412,11 @@ const VIEWS = {
             h('option', { value: '' }, 'None (character sheet)'), p.scenes.filter((o) => o.id !== s.id && o.image?.file).map((o) => h('option', { value: o.id, selected: s.refSceneId === o.id }, `Scene ${o.number}`)))),
           h('div.small.muted', `Elements: ${(s.elements || []).map((e) => `${e.name} (${e.id})`).join(', ') || 'none'}`)),
         h('div.row', h('button', { disabled: busy(`image:${s.id}`), onclick: () => (s.image?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('image:generate', s.id) }, s.image?.status === 'done' ? 'Regenerate' : 'Generate'),
+          s.image?.status === 'done' ? editToggle(`image:${s.id}`, s.imagePrompt) : null,
           s.image?.status === 'done' ? h(s.imageApproved ? 'button.good' : 'button.primary', { onclick: () => call('image:approve', s.id, !s.imageApproved) }, s.imageApproved ? 'Approved ✓' : 'Approve') : null,
-          statusLine(s.image, 'image', s.imageQueued))))),
+          statusLine(s.image, 'image', s.imageQueued)),
+        editPanel(`image:${s.id}`, { credits: 'Higgsfield', label: `Image Prompt for Scene ${s.number} — the edit is saved to this scene and used for the new version (v${(s.imageAttempts?.length || 0) + 1}).`,
+          onRun: async (text) => { await call('scene:update', s.id, { imagePrompt: text }); await call('image:generate', s.id); } })))),
     ];
   },
 
@@ -482,7 +501,10 @@ const VIEWS = {
         s.startImage && h('div.small.run', s.clip?.startFrom ? `First frame: ${s.clip.startFrom}` : reuseNote(s)),
         s.startStale && h('div.small.warn', `Scene ${s.sourceNumber}'s clip changed after this clip was made — regenerate so the motion continues smoothly.`),
         h('div.row', h('button', { disabled: !s.imageReady || busy(`clip:${s.id}`), onclick: () => (s.clip?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('clip:generate', s.id) }, s.clip?.status === 'done' ? 'Regenerate' : 'Generate clip'),
-          !s.imageReady ? h('span.small.warn', s.startImage ? `Scene ${s.sourceNumber || s.startImage.from}'s image not approved` : 'Image not approved') : statusLine(s.clip, 'clip', s.clipQueued))))),
+          s.clip?.status === 'done' ? editToggle(`clip:${s.id}`, s.videoPrompt) : null,
+          !s.imageReady ? h('span.small.warn', s.startImage ? `Scene ${s.sourceNumber || s.startImage.from}'s image not approved` : 'Image not approved') : statusLine(s.clip, 'clip', s.clipQueued)),
+        editPanel(`clip:${s.id}`, { credits: 'Kling', label: `Video Prompt for Scene ${s.number} — the edit is saved to this scene and used for the new clip (v${(s.clipAttempts?.length || 0) + 1}). The shared negative prompt is added automatically.`,
+          onRun: async (text) => { await call('scene:update', s.id, { videoPrompt: text }); await call('clip:generate', s.id); } })))),
     ];
   },
 
