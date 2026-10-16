@@ -158,7 +158,7 @@ test('part scenes with an empty image prompt continue from the previous part (8B
 });
 
 test('auto-QC never re-rolls a clip on its own (credits): technical fail and Claude fail both stop at v1', async () => {
-  const { pl, calls } = setup({ autoQc: true, qcMode: 'technical', qcMaxRetries: 2 });
+  const { pl, calls } = setup({ autoQc: true, autoClipQc: true, qcMode: 'technical', qcMaxRetries: 2 });
   pl.sandbox.uploadLocal = async () => ({ url: 'https://hf/clip.mp4' });
   pl.sandbox.clipQc = async () => ({ tech: { problems: ['frozen stretches (s): [2.1]'], notes: [], sheets: [], cuts: [] }, sheets: [] });
   const a = pl.findScene('8A');
@@ -167,9 +167,26 @@ test('auto-QC never re-rolls a clip on its own (credits): technical fail and Cla
   await pl.generateClip(a.id);
   assert.equal(calls.filter((c) => c.tool === 'image_to_video').length, 1, 'technical fail → no v2');
   assert.equal(a.clip.qc.pass, false);
-  pl.getSettings = () => ({ autoQc: true, qcMode: 'claude', qcMaxRetries: 2 });
+  pl.getSettings = () => ({ autoQc: true, autoClipQc: true, qcMode: 'claude', qcMaxRetries: 2 });
   pl.getApiKey = () => 'k';
   pl.qc = () => ({ checkClip: async () => ({ pass: false, score: 40, summary: 'drift', issues: [], fix_prompt: 'x' }) });
   await pl.generateClip(a.id);
   assert.equal(calls.filter((c) => c.tool === 'image_to_video').length, 2, 'Claude fail with auto-regenerate clips off → no extra clip');
+});
+
+test('clip QC is not automatic by default; 1276x720 for 16:9 is a warning, not a failure', async () => {
+  const { pl } = setup({ autoQc: true, qcMode: 'technical' });
+  let qcRuns = 0;
+  pl.sandbox.uploadLocal = async () => ({ url: 'https://hf/clip.mp4' });
+  pl.sandbox.clipQc = async () => { qcRuns++; return { tech: { problems: ['resolution 1276x720 vs 1280x720'], notes: [], sheets: [], cuts: [] }, sheets: [] }; };
+  const a = pl.findScene('8A');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await pl.generateClip(a.id);
+  assert.equal(qcRuns, 0, 'no automatic clip QC');
+  await pl.clipQc(a.id);
+  assert.equal(qcRuns, 1);
+  assert.equal(a.clip.qc.pass, true);
+  assert.deepEqual(a.clip.qc.tech.problems, []);
+  assert.match(a.clip.qc.tech.notes[0], /1276x720/);
 });

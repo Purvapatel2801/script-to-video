@@ -43,7 +43,8 @@
         <label>QC model <input name="qcModel" /></label>
         <label>QC effort <select name="qcEffort"><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
         <label>Auto-regenerate retries <input name="qcMaxRetries" type="number" min="0" max="5" /></label>
-        <label class="check"><input name="autoQc" type="checkbox" /> Run QC automatically after every image and clip (Claude mode: also regenerate failing images)</label>
+        <label class="check"><input name="autoQc" type="checkbox" /> Run QC automatically after every image (Claude mode: also regenerate failing images)</label>
+        <label class="check"><input name="autoClipQc" type="checkbox" /> Also run clip QC automatically after every clip (off: run it yourself in Step 13)</label>
         <label class="check"><input name="autoRegenClips" type="checkbox" /> Auto-regenerate clips that fail Claude QC (uses Kling credits; off = you decide with "Regenerate with fix")</label>
       </fieldset>
       <fieldset>

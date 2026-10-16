@@ -62,6 +62,7 @@ export const PIPELINE_DEFAULTS = {
   autoQc: true,
   qcMode: 'technical', // 'technical' = free checks only (image size/shape, clip duration/resolution/black/frozen frames); 'claude' = plus Claude's visual review
   qcMaxRetries: 2,
+  autoClipQc: false, // clip QC runs only when you press it in Step 13
   autoRegenClips: false, // never re-roll a Kling clip (credits) without the user asking, unless this is turned on
   qcModel: 'claude-opus-5-5',
   qcEffort: 'high',
@@ -124,6 +125,30 @@ export function mouthWords(text) {
   return out;
 }
 
+// A resolution a few pixels off at the right shape (Kling follows the start image: 1276x720 for 16:9) is a
+// warning, not a failure — the final edit scales every clip. Re-scores QC results accordingly.
+const RES_RE = /resolution (\d+)x(\d+) vs (\d+)x(\d+)/;
+function softenClipQc(qc) {
+  const t = qc.tech;
+  const minor = (p) => {
+    const m = String(p).match(RES_RE);
+    if (!m) return false;
+    const [w, h, ew, eh] = m.slice(1).map(Number);
+    return Math.abs(w / h - ew / eh) / (ew / eh) <= 0.04 && Math.min(w, h) >= 0.85 * Math.min(ew, eh);
+  };
+  const soft = (t.problems || []).filter(minor);
+  if (!soft.length) return qc;
+  t.problems = t.problems.filter((p) => !minor(p));
+  t.notes = [...(t.notes || []), ...soft.map((p) => `${p} (right shape — scaled in the final edit)`)];
+  qc.issues = (qc.issues || []).filter((i) => !(i.category === 'motion_artifact' && minor(i.description)));
+  if (qc.mode === 'technical' && !t.problems.length) {
+    qc.pass = true;
+    qc.score = 100;
+    qc.summary = 'Technical check passed (with warnings). Look through the frame sheets yourself before approving.';
+  } else if (qc.mode === 'claude' && !t.problems.length && !qc.issues.some((i) => i.severity === 'major' || i.severity === 'critical') && (qc.score ?? 0) >= 70) qc.pass = true;
+  return qc;
+}
+
 const mdSheet = (c) => ({ sheetPrompt: c.sheetPrompt || null, locked: c.locked || null, sheetSpec: c.sheetSpec || null, description: c.description || '' });
 
 export class Pipeline {
@@ -163,6 +188,7 @@ export class Pipeline {
     for (const c of this.p.characters) unstick(c.sheet);
     unstick(this.p.final);
     unstick(this.p.timing);
+    for (const s of this.p.scenes) if (s.clip?.qc?.tech) softenClipQc(s.clip.qc); // results saved by older versions
     this.log(`Opened ${this.p.name}`);
     this.save();
     return this.p;
@@ -982,7 +1008,7 @@ export class Pipeline {
         this.log(`Scene ${s.number}: clip failed — ${err.message}`);
         return;
       }
-      if (auto && settings.autoQc) await this.#clipQcAndFix(s);
+      if (auto && settings.autoQc && settings.autoClipQc) await this.#clipQcAndFix(s);
     });
   }
 
@@ -1035,7 +1061,7 @@ export class Pipeline {
         verdict.pass = false;
         verdict.issues = [...tech.problems.map((p) => ({ severity: 'major', category: 'motion_artifact', description: `Technical: ${p}`, frame: '' })), ...verdict.issues];
       }
-      s.clip.qc = { ...verdict, tech, sheets: sheetFiles, at: Date.now() };
+      s.clip.qc = softenClipQc({ ...verdict, tech, sheets: sheetFiles, at: Date.now() });
       s.clip.qcStatus = verdict.pass ? 'pass' : 'fail';
       fs.writeFileSync(this.sub('qc', `${fileTag(s)}_clip_v${s.clip.attempt}.json`), JSON.stringify({ verdict, tech }, null, 2));
       return verdict;

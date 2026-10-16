@@ -480,7 +480,7 @@ const VIEWS = {
         h('div.media', vid(s.clip.file)),
         s.clip.qc && h('div.small', s.clip.qc.summary),
         s.clip.qc?.tech && h('div.small.muted', `${s.clip.qc.tech.width}×${s.clip.qc.tech.height} · ${s.clip.qc.tech.fps}fps · ${s.clip.qc.tech.frames} frames · ${s.clip.qc.tech.duration}s · cuts at ${s.clip.qc.tech.cuts.join(', ') || 'none'}`),
-        issues(s.clip.qc), s.clip.qc?.tech?.notes?.length ? h('div.small.muted', `Notes (not failures): ${s.clip.qc.tech.notes.join(' · ')}`) : null,
+        issues(s.clip.qc), s.clip.qc?.tech?.notes?.length ? h('ul.lint', s.clip.qc.tech.notes.map((n) => h('li.warn', `Warning (not a failure): ${n}`))) : null,
         s.clip.qcError && h('div.status.error', s.clip.qcError),
         s.clip.qc?.sheets?.length && h('details', h('summary', `Frame sheets (${s.clip.qc.sheets.length})`), h('div.sheets', s.clip.qc.sheets.map((f) => img(f)))),
         h('div.row', h('button', { disabled: s.clip.qcStatus === 'running', onclick: () => call('clip:qc', s.id, false) }, 'Run QC'),
@@ -600,7 +600,7 @@ $('#btn-settings').addEventListener('click', async () => {
   const s = S.settings;
   const f = form.elements;
   for (const k of ['qcMode', 'continuationStart', 'imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
-  for (const k of ['autoQc', 'autoRegenClips', 'multiShot', 'clipAudio', 'bindKlingElements']) f[k].checked = !!s[k];
+  for (const k of ['autoQc', 'autoClipQc', 'autoRegenClips', 'multiShot', 'clipAudio', 'bindKlingElements']) f[k].checked = !!s[k];
   f.finalRes.value = `${s.finalWidth}x${s.finalHeight}`;
   f.apiKey.value = '';
   f.apiKey.placeholder = S.hasApiKey ? '•••••••• saved (type to replace)' : 'sk-ant-…';
@@ -629,7 +629,7 @@ $('#settings').addEventListener('close', async () => {
   const f = form.elements;
   const [fw, fh] = f.finalRes.value.split('x').map(Number);
   await call('settings:save', {
-    qcMode: f.qcMode.value, qcModel: f.qcModel.value.trim(), qcEffort: f.qcEffort.value, qcMaxRetries: Number(f.qcMaxRetries.value) || 0, autoQc: f.autoQc.checked, autoRegenClips: f.autoRegenClips.checked,
+    qcMode: f.qcMode.value, qcModel: f.qcModel.value.trim(), qcEffort: f.qcEffort.value, qcMaxRetries: Number(f.qcMaxRetries.value) || 0, autoQc: f.autoQc.checked, autoRegenClips: f.autoRegenClips.checked, autoClipQc: f.autoClipQc.checked,
     imageModel: f.imageModel.value, imageVariant: f.imageVariant.value, imageAspect: f.imageAspect.value,
     imageResolution: f.imageResolution.value, imageQuality: f.imageQuality.value,
     clipModel: f.clipModel.value,
