@@ -156,3 +156,20 @@ test('part scenes with an empty image prompt continue from the previous part (8B
   const v = pl.view().scenes.find((s) => s.number === '8C');
   assert.equal(v.sourceNumber, '8B');
 });
+
+test('auto-QC never re-rolls a clip on its own (credits): technical fail and Claude fail both stop at v1', async () => {
+  const { pl, calls } = setup({ autoQc: true, qcMode: 'technical', qcMaxRetries: 2 });
+  pl.sandbox.uploadLocal = async () => ({ url: 'https://hf/clip.mp4' });
+  pl.sandbox.clipQc = async () => ({ tech: { problems: ['frozen stretches (s): [2.1]'], notes: [], sheets: [], cuts: [] }, sheets: [] });
+  const a = pl.findScene('8A');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await pl.generateClip(a.id);
+  assert.equal(calls.filter((c) => c.tool === 'image_to_video').length, 1, 'technical fail → no v2');
+  assert.equal(a.clip.qc.pass, false);
+  pl.getSettings = () => ({ autoQc: true, qcMode: 'claude', qcMaxRetries: 2 });
+  pl.getApiKey = () => 'k';
+  pl.qc = () => ({ checkClip: async () => ({ pass: false, score: 40, summary: 'drift', issues: [], fix_prompt: 'x' }) });
+  await pl.generateClip(a.id);
+  assert.equal(calls.filter((c) => c.tool === 'image_to_video').length, 2, 'Claude fail with auto-regenerate clips off → no extra clip');
+});

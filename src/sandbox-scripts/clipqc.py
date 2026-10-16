@@ -39,12 +39,23 @@ for q in (4, 7, 10, 14):
         break
 sheets = sheets[:4]
 
-problems = []
-if abs(dur - exp_dur) > 0.6: problems.append(f"duration {dur:.2f}s vs expected {exp_dur:.2f}s")
-if (int(v["width"]), int(v["height"])) != (exp_w, exp_h): problems.append(f"resolution {v['width']}x{v['height']} vs {exp_w}x{exp_h}")
-if black: problems.append(f"black frames: {black}")
-if freezes: problems.append(f"frozen stretches (s): {freezes}")
+# Only real faults are "problems"; small differences (Kling follows the start image's exact shape, gentle holds
+# in cartoon motion, a short fade at the very start/end) are "notes" and never fail the clip.
+problems, notes = [], []
+w, h = int(v["width"]), int(v["height"])
+if abs(dur - exp_dur) > 1.0: problems.append(f"duration {dur:.2f}s vs expected {exp_dur:.2f}s")
+elif abs(dur - exp_dur) > 0.3: notes.append(f"duration {dur:.2f}s vs {exp_dur:.2f}s")
+if abs(w / h - exp_w / exp_h) / (exp_w / exp_h) > 0.04 or min(w, h) < 0.85 * min(exp_w, exp_h):
+    problems.append(f"resolution {w}x{h} vs {exp_w}x{exp_h}")
+elif (w, h) != (exp_w, exp_h): notes.append(f"resolution {w}x{h} (expected {exp_w}x{exp_h}; scaled in the final edit)")
+edge = lambda a, b: a < 0.3 or b > dur - 0.3
+long_black = [(a, b) for a, b in black if b - a >= 0.5 or not edge(a, b)]
+if long_black: problems.append(f"black frames: {long_black}")
+elif black: notes.append(f"short fade at the start/end: {black}")
+long_freezes = [f for f in freezes if f >= 1.5]
+if long_freezes: problems.append(f"frozen stretches (s): {long_freezes}")
+elif freezes: notes.append(f"brief holds (s): {freezes}")
 json.dump({"duration": round(dur, 2), "fps": round(fps, 2), "frames": nb_frames, "width": int(v["width"]), "height": int(v["height"]),
-           "black": black, "freezes": freezes, "cuts": cuts, "sheets": sheets, "problems": problems},
+           "black": black, "freezes": freezes, "cuts": cuts, "sheets": sheets, "problems": problems, "notes": notes},
           open(os.path.join(outdir, "qc.json"), "w"))
 print("OK", json.dumps({"problems": problems, "sheets": len(sheets)}))

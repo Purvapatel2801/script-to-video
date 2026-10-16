@@ -62,6 +62,7 @@ export const PIPELINE_DEFAULTS = {
   autoQc: true,
   qcMode: 'technical', // 'technical' = free checks only (image size/shape, clip duration/resolution/black/frozen frames); 'claude' = plus Claude's visual review
   qcMaxRetries: 2,
+  autoRegenClips: false, // never re-roll a Kling clip (credits) without the user asking, unless this is turned on
   qcModel: 'claude-opus-5-5',
   qcEffort: 'high',
   whisperModel: 'small',
@@ -823,6 +824,8 @@ export class Pipeline {
     const settings = this.getSettings();
     const verdict = await this.#runImageQc(s);
     if (verdict.pass || verdict.refused) return;
+    // Technical-only failures are not fixed by re-rolling; leave them for the person to judge.
+    if (s.image.qc?.mode !== 'claude') { this.log(`Scene ${s.number}: image technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 9/10`); return; }
     const tries = (s.imageAttempts || []).length;
     if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: image still failing QC after ${tries} attempts — needs human review`); return; }
     this.log(`Scene ${s.number}: QC failed (${verdict.summary}) — regenerating with corrected prompt`);
@@ -984,10 +987,14 @@ export class Pipeline {
   }
 
   // ---------- 13. clip QC ----------
-  async #clipQcAndFix(s) {
+  async #clipQcAndFix(s, { manual = false } = {}) {
     const settings = this.getSettings();
-    const verdict = await this.#runClipQc(s);
+    const verdict = await this.#runClipQc(s, { manual });
     if (verdict.pass || verdict.refused) return;
+    // Clips cost Kling credits: never re-roll on a technical-only result, and only re-roll on a Claude
+    // verdict when the person turned on auto-regenerate for clips (or pressed "Regenerate with fix").
+    if (verdict.mode !== 'claude') { this.log(`Scene ${s.number}: clip technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 13/14`); return; }
+    if (!manual && !settings.autoRegenClips) { this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — not regenerating automatically (Settings → Auto-regenerate clips is off). Use "Regenerate with fix" if you want a new version.`); return; }
     const tries = (s.clipAttempts || []).length;
     if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: clip still failing QC after ${tries} attempts — needs human review`); return; }
     this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — regenerating`);
@@ -996,7 +1003,7 @@ export class Pipeline {
     await this.generateClip(s.id, { prompt: fixed, auto: true });
   }
 
-  async #runClipQc(s) {
+  async #runClipQc(s, _opts = {}) {
     const settings = this.getSettings();
     s.clip.qcStatus = 'running';
     s.clip.qcStep = 'uploading to Higgsfield sandbox';
@@ -1043,7 +1050,7 @@ export class Pipeline {
   async clipQc(id, { fix = false } = {}) {
     const s = this.scene(id);
     this.need(s.clip?.status === 'done', `Scene ${s.number} has no clip yet.`);
-    if (fix) return this.#clipQcAndFix(s);
+    if (fix) return this.#clipQcAndFix(s, { manual: true });
     return this.task(`clipqc:${id}`, `QC clip ${s.number}`, () => this.#runClipQc(s));
   }
 
