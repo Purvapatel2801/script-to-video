@@ -134,3 +134,4 @@ textarea.tall { min-height: 160px; }
 .timer { font-variant-numeric: tabular-nums; }
 .timer.big { font-size: 28px; font-weight: 600; color: var(--run); }
 .box.edit { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.tabs { display: flex; gap: 8px; margin: 4px 0 14px; }

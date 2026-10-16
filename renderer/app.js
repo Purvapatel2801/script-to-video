@@ -89,6 +89,30 @@ const needProject = () => (!P() ? [h('div.empty', 'Create or open an episode fol
 const needScenes = () => needProject() || (!P().scenesLoadedAt ? [h('div.empty', 'Load the scenes first (step 5).')] : null);
 // The panel is rebuilt whenever the project changes (e.g. every progress tick of another clip). Re-using the same
 // <video>/<img> element for the same file keeps playback position and avoids reloading/flicker.
+// Step 15 options: render here, or export the metadata for assembling in a Claude chat.
+const asm = { mode: 'render', data: null };
+const copyText = async (text, what) => {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = h('textarea', { value: text }); document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+  toast(`${what} copied — paste it into Claude.`);
+};
+const metaView = (d) => {
+  if (!d) return h('div.small.muted', 'Loading…');
+  return [
+    d.missing.length ? h('div.box.warn', `⚠ Not approved or no Kling generation ID: scenes ${d.missing.join(', ')}. Approve their clips in Step 14 (clips made before this update may have no saved ID — regenerate or look them up in Kling).`) : h('div.small.ok', `✓ ${d.rows.length} approved clips with Kling generation IDs`),
+    h('div.toolbar',
+      h('button.primary', { onclick: () => copyText(d.text, 'Assembly brief') }, 'Copy all for Claude'),
+      h('button', { onclick: () => copyText(d.ids, 'Scene → Kling ID list') }, 'Copy IDs only'),
+      h('button', { onclick: async () => { asm.data = await call('final:metadata'); render(); } }, 'Refresh'),
+      h('button', { onclick: () => call('open:show', d.file) }, 'Show .md file'),
+      h('span.small.muted', d.file)),
+    h('div.box', h('table', h('tr', ...['#', 'Scene', 'Name', 'Start', 'End', 'Length', 'Kling generation ID', 'Version', 'Lyric at', ''].map((x) => h('th', x))),
+      d.rows.map((r, i) => h('tr', h('td', String(i + 1)), h('td', r.scene), h('td', r.name), h('td', fmt(r.start)), h('td', fmt(r.end)), h('td', r.length != null ? `${r.length}s` : '?'),
+        h('td', r.jobId ? h('code', r.jobId) : h('span.warn', '—')), h('td', r.version ? `v${r.version}` : '—'), h('td', r.lyricAt != null ? fmt(r.lyricAt) : '—'),
+        h('td', r.approved ? h('span.ok', 'approved') : h('span.warn', 'not approved')))))),
+    h('details', h('summary', 'Preview the text that will be copied'), h('textarea.tall', { value: d.text, readonly: true })),
+  ];
+};
 // Only one clip plays at a time: starting one pauses the others.
 document.addEventListener('play', (e) => {
   for (const v of document.querySelectorAll('video')) if (v !== e.target && !v.paused) v.pause();
@@ -611,8 +635,16 @@ const VIEWS = {
     const posSel = (o) => h('select', { onchange: (e) => { o.position = e.target.value; save(); } },
       (o.type === 'image' ? ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top', 'bottom', 'center', 'lower-third'] : ['top', 'center', 'bottom', 'lower-third'])
         .map((x) => h('option', { selected: o.position === x }, x)));
+    const tabs = h('div.tabs',
+      h(asm.mode === 'render' ? 'button.primary' : 'button', { onclick: () => { asm.mode = 'render'; render(); } }, 'Option 1 · Render in the app'),
+      h(asm.mode === 'meta' ? 'button.primary' : 'button', { onclick: async () => { asm.mode = 'meta'; asm.data = await call('final:metadata'); render(); } }, 'Option 2 · Metadata for Claude chat'));
+    if (asm.mode === 'meta') return [
+      ...header('15 · Assemble final video — metadata for Claude', 'The approved clips in song order with their Kling generation IDs, scene start/end on the song, the song and the overlays. Copy it into a Claude chat that has the Kling and Higgsfield connectors, and ask it to assemble the video.'),
+      tabs, metaView(asm.data),
+    ];
     return [
       ...header('15 · Assemble final video — song + clips + overlays → MP4', `Rendered in the Higgsfield sandbox: clips are cut to the verified scene timings, scaled to ${S.settings.finalWidth}×${S.settings.finalHeight}, overlays are burned in, the song is mastered to ${S.settings.lufs} LUFS / ${S.settings.truePeak} dBTP, then the final file is QC'd (duration, resolution, loudness, true peak, black frames, plus an AI review of the whole episode).`),
+      tabs,
       h('h3', 'Overlays'),
       h('div.box', h('table', h('tr', h('th', 'Type'), h('th', 'Text / file'), h('th', 'Start (s)'), h('th', 'End (s)'), h('th', 'Position'), h('th', 'Size'), h('th', '')),
         !ov.length ? h('tr', h('td', { colspan: 7 }, h('span.small.warn', 'No overlays yet — the script has no on-screen text the app could find. Add captions below or click “Reload overlays from script”.'))) : null,

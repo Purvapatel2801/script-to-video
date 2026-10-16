@@ -228,3 +228,21 @@ test('re-QC does not upload the same clip to Higgsfield again (also after switch
   assert.equal(uploads, 2, 'v1 already in Higgsfield');
   assert.equal(a.clip.hfUrl, 'https://hf/1.mp4');
 });
+
+test('Step 15 option 2: metadata lists approved clips in song order with Kling generation IDs', async () => {
+  const { pl } = setup();
+  const a = pl.findScene('8A'); const b = pl.findScene('8B');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await pl.generateClip(a.id);
+  await pl.generateClip(b.id);
+  pl.approveClip(a.id); pl.approveClip(b.id);
+  const m = pl.assemblyMetadata();
+  assert.deepEqual(m.rows.map((r) => r.scene), ['8A', '8B']);
+  assert.ok(m.rows.every((r) => /^g\d+$/.test(r.jobId)));
+  assert.match(m.text, /\| 1 \| 8A \| .* \| 1:41 \| 1:48 \| 7 \| g\d+ \| v1 \|/);
+  assert.match(m.ids, /^Scene 8A: g\d+\nScene 8B: g\d+$/);
+  assert.ok(fs.existsSync(m.file));
+  pl.useClipAttempt(a.id, 1);
+  assert.ok(a.clip.jobId, 'ID kept when switching versions');
+});

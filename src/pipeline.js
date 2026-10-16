@@ -1055,7 +1055,7 @@ export class Pipeline {
         const url = await gen.klingWait(gid, 'video', (pr) => { s.clip.detail = pr.detail; this.touch(); });
         const file = await this.download(url, this.sub('clips', `${fileTag(s)}_v${n}.mp4`));
         s.clip = { ...s.clip, status: 'done', took: Math.round((Date.now() - (s.clip.at || Date.now())) / 1000), url, file, prompt: basePrompt, at: Date.now() };
-        s.clipAttempts = [...(s.clipAttempts || []), { n, file, url, prompt: basePrompt, at: Date.now() }];
+        s.clipAttempts = [...(s.clipAttempts || []), { n, file, url, jobId: s.clip.jobId, prompt: basePrompt, at: Date.now() }];
         this.log(`Scene ${s.number}: clip v${n} ready`);
       } catch (err) {
         s.clip = { ...s.clip, status: 'error', error: err.message };
@@ -1170,7 +1170,7 @@ export class Pipeline {
     const s = this.scene(id);
     const a = s.clipAttempts.find((x) => x.n === n);
     this.need(a, 'Unknown attempt');
-    s.clip = { status: 'done', provider: 'kling', url: a.url, file: a.file, prompt: a.prompt, at: a.at, attempt: n, duration: this.clipDuration(s), hfUrl: a.hfUrl };
+    s.clip = { status: 'done', provider: 'kling', url: a.url, file: a.file, prompt: a.prompt, at: a.at, attempt: n, duration: this.clipDuration(s), hfUrl: a.hfUrl, jobId: a.jobId };
     s.clipApproved = false;
     this.save();
   }
@@ -1179,6 +1179,47 @@ export class Pipeline {
   setOverlays(list) {
     this.p.overlays = list.map((o, i) => ({ id: o.id || `ov-${Date.now()}-${i}`, ...o }));
     this.save();
+  }
+
+  // Option 2 of Step 15: everything needed to assemble the episode elsewhere (e.g. in a Claude chat) — the
+  // approved clips in song order with their Kling generation IDs, scene windows, song and overlays.
+  assemblyMetadata() {
+    const p = this.p;
+    const lyricAt = new Map((p.timing?.proposals || []).filter((x) => x.method === 'lyrics').map((x) => [String(x.number), x.new.start]));
+    const rows = p.scenes.map((s, i) => {
+      const r = sceneRange(s);
+      const a = (s.clipAttempts || []).find((x) => x.file === s.clip?.file);
+      return {
+        order: i + 1, scene: String(s.number), name: s.name, start: r?.start ?? null, end: r?.end ?? null,
+        length: r ? Math.round((r.end - r.start) * 100) / 100 : s.duration, approved: !!s.clipApproved,
+        jobId: s.clip?.jobId || a?.jobId || null, version: s.clip?.attempt || null, klingUrl: s.clip?.url || null,
+        hfUrl: s.clip?.hfUrl || a?.hfUrl || null, file: s.clip?.file || null, lyric: s.lyrics || '', lyricAt: lyricAt.get(String(s.number)) ?? null,
+      };
+    }).sort((x, y) => (x.start ?? 1e9) - (y.start ?? 1e9));
+    const t = (x) => (x == null ? '?' : formatTime(x));
+    const settings = this.getSettings();
+    const ok = rows.filter((r) => r.approved && r.jobId);
+    const overlays = (p.overlays || []).filter((o) => o.type === 'text' || o.type === 'image');
+    const lines = [
+      `Assemble the final video for "${p.script?.title || p.name}".`,
+      '',
+      `Song: ${p.song?.file ? path.basename(p.song.file) : '(not uploaded)'}${p.song?.url ? ` — ${p.song.url}` : ''}${p.song?.duration ? ` — ${p.song.duration}s` : ''}`,
+      `Output: ${settings.finalWidth}x${settings.finalHeight}, 30 fps, MP4. Song mastered to ${settings.lufs} LUFS / ${settings.truePeak} dBTP. The song is the only audio.`,
+      'Rules: place each clip on the song timeline at its Start, in this order, and cut it at its End (frame-accurate, no drift). Skip any still frames at the very start of a clip so motion lands on the lyric; if a clip is shorter than its window, hold its last frame. No transitions unless noted.',
+      '',
+      '| # | Scene | Name | Start | End | Length (s) | Kling generation ID | Version | Lyric starts at | Kling video URL |',
+      '|---|---|---|---|---|---|---|---|---|---|',
+      ...rows.map((r, i) => `| ${i + 1} | ${r.scene} | ${r.name.replace(/\|/g, '/')} | ${t(r.start)} | ${t(r.end)} | ${r.length ?? '?'} | ${r.jobId || '—'} | ${r.version ? `v${r.version}` : '—'} | ${r.lyricAt != null ? t(r.lyricAt) : '—'} | ${r.klingUrl || '—'} |${r.approved ? '' : ' NOT APPROVED'}`),
+      '',
+      overlays.length ? 'Overlays (burn in exactly as written, white text with a dark outline):' : 'Overlays: none.',
+      ...(overlays.length ? ['| Text / image | Start | End | Position |', '|---|---|---|---|',
+        ...overlays.map((o) => `| ${o.type === 'image' ? `[image] ${path.basename(o.file || '')}${o.hfUrl ? ` ${o.hfUrl}` : ''}` : `"${o.text}"`} | ${t(+o.start)} | ${t(+o.end)} | ${o.position || 'bottom'} |`)] : []),
+    ];
+    const ids = ok.map((r) => `Scene ${r.scene}: ${r.jobId}`).join('\n');
+    const text = lines.join('\n');
+    const file = this.sub('final', `${slug(p.name)}_assembly.md`);
+    fs.writeFileSync(file, text);
+    return { rows, text, ids, file, missing: rows.filter((r) => !r.approved || !r.jobId).map((r) => r.scene) };
   }
 
   // Re-reads the overlays written in the script (.md). Replaces earlier script overlays; keeps logos/images and
