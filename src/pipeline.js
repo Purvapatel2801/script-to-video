@@ -811,6 +811,19 @@ export class Pipeline {
     this.save();
   }
 
+  // Bulk approval from Step 10 (skips scenes that reuse another scene's image or have no image yet).
+  approveImages(ids) {
+    let n = 0;
+    for (const id of ids) {
+      const s = this.scene(id);
+      if (s.startImage || s.image?.status !== 'done' || s.imageApproved) continue;
+      s.imageApproved = true; s.imageApprovedAt = Date.now(); n++;
+    }
+    this.log(`Approved ${n} image(s)`);
+    this.save();
+    return n;
+  }
+
   useImageAttempt(id, n) {
     const s = this.scene(id);
     const a = s.imageAttempts.find((x) => x.n === n);

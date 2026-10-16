@@ -190,6 +190,7 @@ function registerIpc() {
   handle('image:qc', (id, fix) => background(P.imageQc(id, { fix })));
   handle('images:qc', (ids, fix) => background(runBatch(ids, (id) => P.imageQc(id, { fix }))));
   handle('image:approve', (id, v) => P.approveImage(id, v));
+  handle('images:approve', (ids) => P.approveImages(ids));
   handle('image:attempt', (id, n) => P.useImageAttempt(id, n));
 
   // 12–14. clips

@@ -342,7 +342,7 @@ const VIEWS = {
         h('button.primary', { disabled: !first || busy(`image:${first?.id}`), onclick: () => call('image:generate', first.id) }, `Generate Scene ${first?.number} first`),
         h('button', { disabled: !missing.length, onclick: () => {
           if (!first?.imageApproved && !confirm(`Scene ${first?.number} isn't approved yet — the rule is to lock its look first. Generate all anyway?`)) return;
-          if (confirm(`Generate ${missing.length} image(s) on Kling? This uses credits.`)) call('images:generate', missing.map((s) => s.id));
+          if (confirm(`Generate ${missing.length} image(s) on Higgsfield? This uses credits.`)) call('images:generate', missing.map((s) => s.id));
         } }, `Generate all missing (${missing.length})`)),
       h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s) : h(`div.card${s.imageApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.image)),
@@ -353,6 +353,7 @@ const VIEWS = {
             h('option', { value: '' }, 'None (character sheet)'), p.scenes.filter((o) => o.id !== s.id && o.image?.file).map((o) => h('option', { value: o.id, selected: s.refSceneId === o.id }, `Scene ${o.number}`)))),
           h('div.small.muted', `Elements: ${(s.elements || []).map((e) => `${e.name} (${e.id})`).join(', ') || 'none'}`)),
         h('div.row', h('button', { disabled: busy(`image:${s.id}`), onclick: () => (s.image?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('image:generate', s.id) }, s.image?.status === 'done' ? 'Regenerate' : 'Generate'),
+          s.image?.status === 'done' ? h(s.imageApproved ? 'button.good' : 'button.primary', { onclick: () => call('image:approve', s.id, !s.imageApproved) }, s.imageApproved ? 'Approved ✓' : 'Approve') : null,
           statusLine(s.image, 'image'))))),
     ];
   },
@@ -383,7 +384,15 @@ const VIEWS = {
     const p = P();
     if (needScenes()) return needScenes();
     return [
-      ...header('10 · Review & approve images', 'Human sign-off. Only approved images are animated. Pick an earlier version, or edit the prompt and regenerate.'),
+      ...header('10 · Review & approve images', 'Human sign-off. Only approved images are animated. Pick an earlier version, or edit the prompt and regenerate. Scenes that reuse another scene\'s image follow that scene\'s approval.'),
+      (() => {
+        const pending = p.scenes.filter((s) => !s.startImage && s.image?.status === 'done' && !s.imageApproved);
+        const passed = pending.filter((s) => s.image.qc?.pass);
+        return h('div.toolbar',
+          h('button.primary', { disabled: !passed.length, onclick: () => call('images:approve', passed.map((s) => s.id)) }, `Approve all QC-passed (${passed.length})`),
+          h('button', { disabled: !pending.length, onclick: () => confirm(`Approve all ${pending.length} image(s)${pending.length > passed.length ? `, including ${pending.length - passed.length} not QC-passed` : ''}?`) && call('images:approve', pending.map((s) => s.id)) }, `Approve all (${pending.length})`),
+          h('span.small.muted', `${p.scenes.filter((s) => !s.startImage && s.imageApproved).length} approved`));
+      })(),
       h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s, h('div.small', s.imageReady ? h('span.ok', `✓ Scene ${s.sourceNumber} is approved`) : h('span.warn', `Follows Scene ${s.sourceNumber || s.startImage.from}'s approval`))) : h(`div.card${s.imageApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.image)),
         h('div.media', s.image?.status === 'done' ? img(s.image.file) : statusLine(s.image, 'image')),
