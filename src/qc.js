@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
+const sceneLabel = (n) => (/^\d/.test(String(n ?? '')) ? `Scene ${n}` : String(n ?? '?')); // "Scene 8A", "Intro A"
 
 export const QC_MODEL = 'claude-opus-5-5';
 
@@ -91,7 +92,7 @@ export class QualityChecker {
       content.push({ type: 'text', text: `Reference sheet — ${c.name}:` });
       content.push(imageBlock({ file: c.file }));
     }
-    content.push({ type: 'text', text: `Scene ${scene.number} — ${scene.name}\n\nImage Prompt:\n${scene.imagePrompt}\n\nGenerated image:` });
+    content.push({ type: 'text', text: `${sceneLabel(scene.number)} — ${scene.name}\n\nImage Prompt:\n${scene.imagePrompt}\n\nGenerated image:` });
     content.push(imageBlock(image));
     content.push({ type: 'text', text: 'Review the generated image and return the verdict.' });
     const v = await this.#judge(IMAGE_RULES, content);
@@ -106,7 +107,7 @@ export class QualityChecker {
       content.push({ type: 'text', text: `Reference sheet — ${c.name}:` });
       content.push(imageBlock({ file: c.file }));
     }
-    content.push({ type: 'text', text: `Scene ${scene.number} — ${scene.name}\n\nVideo Prompt:\n${prompt}\n\nTechnical measurements:\n${JSON.stringify(tech, null, 2)}\n\nFrame contact sheets (in order):` });
+    content.push({ type: 'text', text: `${sceneLabel(scene.number)} — ${scene.name}\n\nVideo Prompt:\n${prompt}\n\nTechnical measurements:\n${JSON.stringify(tech, null, 2)}\n\nFrame contact sheets (in order):` });
     for (const s of sheets) content.push(imageBlock(s));
     content.push({ type: 'text', text: 'Review the clip frame by frame and return the verdict.' });
     const v = await this.#judge(VIDEO_RULES, content);

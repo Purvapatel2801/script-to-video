@@ -29,6 +29,8 @@ let pendingRender = false;
 const fileUrl = (p) => 'file://' + (p.startsWith('/') ? '' : '/') + encodeURI(p.replace(/\\/g, '/')).replace(/#/g, '%23');
 const call = async (ch, ...a) => { try { return await studio.call(ch, ...a); } catch (e) { toast(e.message); throw e; } };
 const P = () => S.project;
+const sceneLabel = (n) => (/^\d/.test(String(n ?? '')) ? `Scene ${n}` : String(n ?? '?')); // "Scene 8A", "Intro A"
+
 const claudeQc = () => S.settings.qcMode === 'claude';
 const fmt = (sec) => (sec == null ? '—' : `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`);
 const busy = (key) => !!P()?.busy?.[key];
@@ -185,14 +187,14 @@ const qcPill = (job) => {
   return h(`span.pill.${job.qc.pass ? 'ok' : 'err'}`, tech ? `Tech ${job.qc.pass ? 'pass' : 'fail'}` : `${job.qc.pass ? 'QC pass' : 'QC fail'} · ${job.qc.score}`);
 };
 const issues = (qc) => qc?.issues?.length ? h('ul.issues', qc.issues.map((i) => h(`li.${i.severity}`, `[${i.severity}] ${i.frame ? `${i.frame} — ` : ''}${i.description}`))) : null;
-const sceneTitle = (s, right) => h('header', h('h3', h('span.num', `Scene ${s.number}`), ` — ${s.name}`), h('span.right.muted', right ?? `${s.timecode || ''} · ${s.duration ?? '?'}s`));
+const sceneTitle = (s, right) => h('header', h('h3', h('span.num', `${sceneLabel(s.number)}`), ` — ${s.name}`), h('span.right.muted', right ?? `${s.timecode || ''} · ${s.duration ?? '?'}s`));
 // Card body for a scene with "Start image: … Scene 8A" (no image of its own).
 const reuseNote = (s) => s.startMode === 'lastFrame'
-  ? `Starts from the last frame of Scene ${s.sourceNumber || s.startImage.from}'s clip — no image of its own.`
-  : `Clip starts from Scene ${s.rootNumber || s.startImage?.from}'s image (the same image) — no image of its own.`;
+  ? `Starts from the last frame of ${sceneLabel(s.sourceNumber || s.startImage.from)}'s clip — no image of its own.`
+  : `Clip starts from ${sceneLabel(s.rootNumber || s.startImage?.from)}'s image (the same image) — no image of its own.`;
 const reuseCard = (s, extra) => h('div.card.reuse',
-  sceneTitle(s, h('span.pill.nowrap', `↳ Scene ${s.rootNumber || s.sourceNumber || s.startImage.from}${s.startImage.inferred ? ' (auto)' : ''}`)),
-  h('div.media', s.sourceImage ? img(s.sourceImage) : `Scene ${s.rootNumber || s.startImage.from} has no image yet`),
+  sceneTitle(s, h('span.pill.nowrap', `↳ ${sceneLabel(s.rootNumber || s.sourceNumber || s.startImage.from)}${s.startImage.inferred ? ' (auto)' : ''}`)),
+  h('div.media', s.sourceImage ? img(s.sourceImage) : `${sceneLabel(s.rootNumber || s.startImage.from)} has no image yet`),
   h('div.small.run', reuseNote(s)),
   s.startImage.note && h('div.small.muted', `Script: “${s.startImage.note}”`),
   extra);
@@ -422,9 +424,9 @@ const VIEWS = {
     return [
       ...header('8 · Generate scene images', `${['Higgsfield', S.settings.imageModel, S.settings.imageModel === 'gpt_image_2_5' ? S.settings.imageVariant : null, S.settings.imageAspect, S.settings.imageResolution].filter(Boolean).join(' · ')} makes each keyframe, with the scene\'s approved character sheets as image references. ${S.settings.qcMode === 'claude' ? 'With auto-QC on, every image is checked by Claude and regenerated with a corrected prompt if it fails.' : 'With auto-QC on, every image gets the free technical check (size, shape, not blank) and is regenerated if it fails.'}`),
       h('div.toolbar',
-        h('button.primary', { disabled: !first || busy(`image:${first?.id}`), onclick: () => call('image:generate', first.id) }, `Generate Scene ${first?.number} first`),
+        h('button.primary', { disabled: !first || busy(`image:${first?.id}`), onclick: () => call('image:generate', first.id) }, `Generate ${sceneLabel(first?.number)} first`),
         h('button', { disabled: !missing.length, onclick: () => {
-          if (!first?.imageApproved && !confirm(`Scene ${first?.number} isn't approved yet — the rule is to lock its look first. Generate all anyway?`)) return;
+          if (!first?.imageApproved && !confirm(`${sceneLabel(first?.number)} isn't approved yet — the rule is to lock its look first. Generate all anyway?`)) return;
           if (confirm(`Generate ${missing.length} image(s) on Higgsfield? This uses credits.`)) call('images:generate', missing.map((s) => s.id));
         } }, `Generate all missing (${missing.length})`)),
       h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s) : h(`div.card${s.imageApproved ? '.approved' : ''}`,
@@ -433,13 +435,13 @@ const VIEWS = {
         h('details', h('summary', 'Prompt & reference'),
           h('textarea', { value: s.imagePrompt, onchange: (e) => call('scene:update', s.id, { imagePrompt: e.target.value }) }),
           h('div.row.small', 'Set reference image', h('select', { onchange: (e) => call('scene:update', s.id, { refSceneId: e.target.value || null }) },
-            h('option', { value: '' }, 'None (character sheet)'), p.scenes.filter((o) => o.id !== s.id && o.image?.file).map((o) => h('option', { value: o.id, selected: s.refSceneId === o.id }, `Scene ${o.number}`)))),
+            h('option', { value: '' }, 'None (character sheet)'), p.scenes.filter((o) => o.id !== s.id && o.image?.file).map((o) => h('option', { value: o.id, selected: s.refSceneId === o.id }, `${sceneLabel(o.number)}`)))),
           h('div.small.muted', `Elements: ${(s.elements || []).map((e) => `${e.name} (${e.id})`).join(', ') || 'none'}`)),
         h('div.row', h('button', { disabled: busy(`image:${s.id}`), onclick: () => (s.image?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('image:generate', s.id) }, s.image?.status === 'done' ? 'Regenerate' : 'Generate'),
           s.image?.status === 'done' ? editToggle(`image:${s.id}`, s.imagePrompt) : null,
           s.image?.status === 'done' ? h(s.imageApproved ? 'button.good' : 'button.primary', { onclick: () => call('image:approve', s.id, !s.imageApproved) }, s.imageApproved ? 'Approved ✓' : 'Approve') : null,
           statusLine(s.image, 'image', s.imageQueued)),
-        editPanel(`image:${s.id}`, { credits: 'Higgsfield', label: `Image Prompt for Scene ${s.number} — the edit is saved to this scene and used for the new version (v${(s.imageAttempts?.length || 0) + 1}).`,
+        editPanel(`image:${s.id}`, { credits: 'Higgsfield', label: `Image Prompt for ${sceneLabel(s.number)} — the edit is saved to this scene and used for the new version (v${(s.imageAttempts?.length || 0) + 1}).`,
           onRun: async (text) => { await call('scene:update', s.id, { imagePrompt: text }); await call('image:generate', s.id); } })))),
     ];
   },
@@ -482,7 +484,7 @@ const VIEWS = {
           h('button', { disabled: !pending.length, onclick: () => confirm(`Approve all ${pending.length} image(s)${pending.length > passed.length ? `, including ${pending.length - passed.length} not QC-passed` : ''}?`) && call('images:approve', pending.map((s) => s.id)) }, `Approve all (${pending.length})`),
           h('span.small.muted', `${p.scenes.filter((s) => !s.startImage && s.imageApproved).length} approved`));
       })(),
-      h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s, h('div.small', s.imageReady ? h('span.ok', `✓ Scene ${s.sourceNumber} is approved`) : h('span.warn', `Follows Scene ${s.sourceNumber || s.startImage.from}'s approval`))) : h(`div.card${s.imageApproved ? '.approved' : ''}`,
+      h('div.grid', p.scenes.map((s) => s.startImage ? reuseCard(s, h('div.small', s.imageReady ? h('span.ok', `✓ ${sceneLabel(s.sourceNumber)} is approved`) : h('span.warn', `Follows ${sceneLabel(s.sourceNumber || s.startImage.from)}'s approval`))) : h(`div.card${s.imageApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.image)),
         h('div.media', s.image?.status === 'done' ? img(s.image.file) : statusLine(s.image, 'image')),
         s.imageAttempts?.length > 1 && h('div.thumbs', s.imageAttempts.map((a) => h(`img${a.n === s.image?.attempt ? '.cur' : ''}`, { src: fileUrl(a.file), title: `v${a.n}`, onclick: () => call('image:attempt', s.id, a.n) }))),
@@ -523,11 +525,11 @@ const VIEWS = {
         sceneTitle(s, qcPill(s.clip)),
         h('div.media', s.clip?.status === 'done' ? vid(s.clip.file) : s.clip?.status === 'running' ? generatingBox(s.clip, 'clip') : (s.image?.file || s.sourceImage) ? img(s.image?.file || s.sourceImage) : 'No image'),
         s.startImage && h('div.small.run', s.clip?.startFrom ? `First frame: ${s.clip.startFrom}` : reuseNote(s)),
-        s.startStale && h('div.small.warn', `Scene ${s.sourceNumber}'s clip changed after this clip was made — regenerate so the motion continues smoothly.`),
+        s.startStale && h('div.small.warn', `${sceneLabel(s.sourceNumber)}'s clip changed after this clip was made — regenerate so the motion continues smoothly.`),
         h('div.row', h('button', { disabled: !s.imageReady || busy(`clip:${s.id}`), onclick: () => (s.clip?.status !== 'done' || confirm('Regenerate? Uses credits.')) && call('clip:generate', s.id) }, s.clip?.status === 'done' ? 'Regenerate' : 'Generate clip'),
           s.clip?.status === 'done' ? editToggle(`clip:${s.id}`, s.videoPrompt) : null,
-          !s.imageReady ? h('span.small.warn', s.startImage ? `Scene ${s.sourceNumber || s.startImage.from}'s image not approved` : 'Image not approved') : statusLine(s.clip, 'clip', s.clipQueued)),
-        editPanel(`clip:${s.id}`, { credits: 'Kling', label: `Video Prompt for Scene ${s.number} — the edit is saved to this scene and used for the new clip (v${(s.clipAttempts?.length || 0) + 1}). The shared negative prompt is added automatically.`,
+          !s.imageReady ? h('span.small.warn', s.startImage ? `${sceneLabel(s.sourceNumber || s.startImage.from)}'s image not approved` : 'Image not approved') : statusLine(s.clip, 'clip', s.clipQueued)),
+        editPanel(`clip:${s.id}`, { credits: 'Kling', label: `Video Prompt for ${sceneLabel(s.number)} — the edit is saved to this scene and used for the new clip (v${(s.clipAttempts?.length || 0) + 1}). The shared negative prompt is added automatically.`,
           onRun: async (text) => { await call('scene:update', s.id, { videoPrompt: text }); await call('clip:generate', s.id); } })))),
     ];
   },
@@ -555,7 +557,7 @@ const VIEWS = {
         s.clip.qcError && h('div.status.error', s.clip.qcError),
         s.clip.qc?.sheets?.length && h('details', h('summary', `Frame sheets (${s.clip.qc.sheets.length})`), h('div.sheets', s.clip.qc.sheets.map((f) => img(f)))),
         h('div.row', h('button', { disabled: s.clip.qcStatus === 'running', onclick: () => call('clip:qc', s.id, false) }, 'Run QC'),
-          s.clip.qc && !s.clip.qc.pass && h('button.primary', { onclick: () => confirm(`Regenerate Scene ${s.number}'s clip on Kling? This uses Kling credits.`) && call('clip:qc', s.id, true) }, 'Regenerate with fix')),
+          s.clip.qc && !s.clip.qc.pass && h('button.primary', { onclick: () => confirm(`Regenerate ${sceneLabel(s.number)}'s clip on Kling? This uses Kling credits.`) && call('clip:qc', s.id, true) }, 'Regenerate with fix')),
         s.clip.qc && !s.clip.qc.pass && h('details', h('summary', s.clip.qc.fix_prompt ? 'Corrected Video Prompt (from Claude) — used by Regenerate with fix' : 'Regenerate with fix uses the current Video Prompt'),
           s.clip.qc.fix_prompt ? h('div.small', s.clip.qc.fix_prompt)
             : [h('div.small.muted', 'Technical-only QC has no corrected prompt. Edit the prompt below (or in Step 11) if the problem comes from it; otherwise a fresh roll often fixes glitches.'),
@@ -633,7 +635,7 @@ const VIEWS = {
     const save = () => call('overlays:set', ov);
     const field = (o, k, attrs = {}) => h('input', { value: o[k] ?? '', ...attrs, onchange: (e) => { o[k] = attrs.type === 'number' ? Number(e.target.value) : e.target.value; save(); } });
     const posSel = (o) => h('select', { onchange: (e) => { o.position = e.target.value; save(); } },
-      (o.type === 'image' ? ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top', 'bottom', 'center', 'lower-third'] : ['top', 'center', 'bottom', 'lower-third'])
+      (o.type === 'image' ? ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top', 'bottom', 'center', 'lower-third'] : ['top', 'top-left', 'top-right', 'center', 'bottom', 'lower-third'])
         .map((x) => h('option', { selected: o.position === x }, x)));
     const tabs = h('div.tabs',
       h(asm.mode === 'render' ? 'button.primary' : 'button', { onclick: () => { asm.mode = 'render'; render(); } }, 'Option 1 · Render in the app'),
@@ -645,10 +647,15 @@ const VIEWS = {
     return [
       ...header('15 · Assemble final video — song + clips + overlays → MP4', `Rendered in the Higgsfield sandbox: clips are cut to the verified scene timings, scaled to ${S.settings.finalWidth}×${S.settings.finalHeight}, overlays are burned in, the song is mastered to ${S.settings.lufs} LUFS / ${S.settings.truePeak} dBTP, then the final file is QC'd (duration, resolution, loudness, true peak, black frames, plus an AI review of the whole episode).`),
       tabs,
+      p.cutaways?.length ? [h('h3', 'Edit-only segments from the script'),
+        h('div.box', h('div.small.muted', 'These parts of the song get no new clip: they are cut from another scene\'s approved clip (a still = one frame held), exactly as the script\'s timing table says.'),
+          h('table', h('tr', h('th', 'Segment'), h('th', 'Start'), h('th', 'End'), h('th', 'From')),
+            p.cutaways.map((c) => { const src = p.scenes.find((x) => String(x.number).toLowerCase() === String(c.source).toLowerCase());
+              return h('tr', h('td', c.label), h('td', fmt(c.start)), h('td', fmt(c.end)), h('td', `${sceneLabel(c.source)}${c.still ? ' (still)' : ''} `, src?.clipApproved ? h('span.ok', '✓') : h('span.warn', src?.clip ? 'clip not approved' : 'no clip yet'))); })))] : null,
       h('h3', 'Overlays'),
       h('div.box', h('table', h('tr', h('th', 'Type'), h('th', 'Text / file'), h('th', 'Start (s)'), h('th', 'End (s)'), h('th', 'Position'), h('th', 'Size'), h('th', '')),
         !ov.length ? h('tr', h('td', { colspan: 7 }, h('span.small.warn', 'No overlays yet — the script has no on-screen text the app could find. Add captions below or click “Reload overlays from script”.'))) : null,
-        ov.map((o, i) => [h('tr', h('td', o.type === 'image' ? 'image' : o.scene ? `text · Scene ${o.scene}` : 'text'),
+        ov.map((o, i) => [h('tr', h('td', o.type === 'image' ? 'image' : o.scene ? `text · ${sceneLabel(o.scene)}` : 'text'),
           h('td', o.type === 'image' ? h('span.small', o.file.split(/[\\/]/).pop()) : field(o, 'text', { class: 'wfull', spellcheck: 'true' })),
           h('td', field(o, 'start', { type: 'number', step: 0.1, class: 'w80' })), h('td', field(o, 'end', { type: 'number', step: 0.1, class: 'w80' })),
           h('td', posSel(o)), h('td', field(o, 'size', { type: 'number', step: 0.01, class: 'w70', placeholder: o.type === 'image' ? '0.12' : '0.075' })),

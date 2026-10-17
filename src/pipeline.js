@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  parseScript, parseCast, stripEditing, parseStyleLocks, parseLyrics, parseOverlays, editingOverlays, charactersInScene,
+  parseScript, parseCast, stripEditing, parseStyleLocks, parseLyrics, parseOverlays, editingOverlays, parseCutaways, charactersInScene,
   composeVideoPrompt, fileTag, sceneRange, formatTime,
 } from './parser.js';
 import { proposeTimings } from './timing.js';
@@ -162,6 +162,8 @@ function scriptOverlays(md) {
 
 const mdSheet = (c) => ({ sheetPrompt: c.sheetPrompt || null, locked: c.locked || null, sheetSpec: c.sheetSpec || null, description: c.description || '' });
 
+const sceneLabel = (n) => (/^\d/.test(String(n ?? '')) ? `Scene ${n}` : String(n ?? '?')); // "Scene 8A", "Intro A"
+
 export class Pipeline {
   constructor({ hub, getSettings, getApiKey, log = () => {}, emit = () => {} }) {
     this.hub = hub;
@@ -222,13 +224,14 @@ export class Pipeline {
         rootNumber: root?.number || null, sourceImage: root?.image?.file || null, startMode: s.startImage ? this.startModeFor(s) : null,
         startStale: !!(this.startModeFor(s) === 'lastFrame' && s.clip?.status === 'done' && s.startFrame && src?.clip?.file && s.startFrame.fromClip !== src.clip.file) };
     });
+    const cutaways = this.p.script?.file ? this.cutaways() : [];
     const characters = this.p.characters.map((c) => ({ ...c, sheetPromptPreview: this.sheetPromptFor(c), sheetPromptFrom: c.sheetPromptOverride ? 'edited' : c.md?.locked || c.md?.sheetSpec || c.md?.sheetPrompt ? 'md' : 'name' }));
     // Per text overlay: words to look up in the spell checker (minus cast names, title, accepted words) + typo checks.
     const known = new Set([...this.p.characters.flatMap((c) => [c.name, ...(c.aliases || [])]), this.p.script?.title || '', this.p.name || '', ...(this.p.spellOk || [])]
       .flatMap((k) => textWords(k)).map((w) => w.toLowerCase()));
     const overlays = (this.p.overlays || []).map((o) => (o.type === 'image' ? o : { ...o, check: {
       words: [...new Set(textWords(o.text).filter((w) => w.length > 1 && !known.has(w.toLowerCase())))], typos: typoChecks(o.text) } }));
-    return { ...this.p, scenes, characters, overlays, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
+    return { ...this.p, scenes, characters, overlays, cutaways, busy: Object.fromEntries(this.busy), steps: this.stepStates(), bridge: this.bridge || null };
   }
 
   sub(...parts) { return path.join(this.p.dir, ...parts); }
@@ -374,7 +377,7 @@ export class Pipeline {
         prop.applied = true;
         prop.appliedAt = Date.now();
         done.push(prop.splitInto ? `${prop.number} → ${prop.splitInto.join(' + ')}` : prop.number);
-      } catch (err) { errors.push(`Scene ${prop.number}: ${err.message}`); }
+      } catch (err) { errors.push(`${sceneLabel(prop.number)}: ${err.message}`); }
     }
     fs.writeFileSync(file, md);
     // Also update the .md the person loaded from this computer (Option 1), keeping a one-time backup.
@@ -459,8 +462,8 @@ export class Pipeline {
       if (s.startImage) {
         const src = this.findScene(s.startImage.from);
         s.lint = { ...s.lint, image: src
-          ? [{ level: 'info', msg: `No own image: starts from ${this.startModeFor(s) === 'lastFrame' ? `the last frame of Scene ${src.number}'s clip` : `Scene ${this.rootScene(s)?.number || src.number}'s image`}.` }]
-          : [{ level: 'error', msg: `Start image points to Scene ${s.startImage.from}, which is not in the script.` }] };
+          ? [{ level: 'info', msg: `No own image: starts from ${this.startModeFor(s) === 'lastFrame' ? `the last frame of ${sceneLabel(src.number)}'s clip` : `${sceneLabel(this.rootScene(s)?.number || src.number)}'s image`}.` }]
+          : [{ level: 'error', msg: `Start image points to ${sceneLabel(s.startImage.from)}, which is not in the script.` }] };
         continue;
       }
       if (!t.trim()) L.push({ level: 'error', msg: 'Image prompt is empty.' });
@@ -790,7 +793,7 @@ export class Pipeline {
   sourceScene(s) {
     if (!s.startImage) return null;
     const src = this.findScene(s.startImage.from);
-    this.need(src, `Scene ${s.number} starts from Scene ${s.startImage.from}, which is not in the script.`);
+    this.need(src, `${sceneLabel(s.number)} starts from ${sceneLabel(s.startImage.from)}, which is not in the script.`);
     this.need(!src.startImage || src.startImage.from.toLowerCase() !== String(s.number).toLowerCase(), `Scenes ${s.number} and ${src.number} point at each other.`);
     return src;
   }
@@ -827,39 +830,39 @@ export class Pipeline {
   // First frame for a clip: the scene's own image, the source scene's image, or the last frame of the
   // source scene's clip (waits for that clip if it is being made; falls back to the source image).
   async startFrameFor(s) {
-    if (!s.startImage) return { asset: s.image, label: `Scene ${s.number} image` };
+    if (!s.startImage) return { asset: s.image, label: `${sceneLabel(s.number)} image` };
     const src = this.sourceScene(s);
     if (this.startModeFor(s) === 'sourceImage') {
       // Same asset object as the root scene's image, so the same uploaded image (and URL) is reused for every clip.
       const root = this.rootScene(s);
-      this.need(root, `Scene ${s.number}: its Start image chain never reaches a scene with its own image.`);
-      this.need(root.image?.file, `Scene ${root.number} has no image yet.`);
-      return { asset: root.image, label: `Scene ${root.number}'s image` };
+      this.need(root, `${sceneLabel(s.number)}: its Start image chain never reaches a scene with its own image.`);
+      this.need(root.image?.file, `${sceneLabel(root.number)} has no image yet.`);
+      return { asset: root.image, label: `${sceneLabel(root.number)}'s image` };
     }
     if (this.busy.has(`clip:${src.id}`)) {
-      s.clip.detail = `waiting for Scene ${src.number}'s clip`;
+      s.clip.detail = `waiting for ${sceneLabel(src.number)}'s clip`;
       this.touch();
       await this.waitForTask(`clip:${src.id}`);
     }
     if (src.clip?.status === 'done' && src.clip.file) {
       if (s.startFrame?.fromClip !== src.clip.file || !fs.existsSync(s.startFrame.file)) {
-        s.clip.detail = `taking the last frame of Scene ${src.number}'s clip`;
+        s.clip.detail = `taking the last frame of ${sceneLabel(src.number)}'s clip`;
         this.touch();
         const { url } = await this.sandbox.lastFrame(await this.clipHfUrl(src));
         const file = await this.download(url, this.sub('images', `${fileTag(s)}_start_from_${fileTag(src)}_lastframe.png`));
         s.startFrame = { file, fromClip: src.clip.file, provider: 'local', at: Date.now() };
       }
-      return { asset: s.startFrame, label: `last frame of Scene ${src.number}'s clip` };
+      return { asset: s.startFrame, label: `last frame of ${sceneLabel(src.number)}'s clip` };
     }
-    this.log(`Scene ${s.number}: Scene ${src.number} has no clip yet — starting from Scene ${src.number}'s image instead of its last frame`);
+    this.log(`${sceneLabel(s.number)}: ${sceneLabel(src.number)} has no clip yet — starting from ${sceneLabel(src.number)}'s image instead of its last frame`);
     const srcImg = src.startImage ? (await this.startFrameFor(src)).asset : src.image;
-    this.need(srcImg?.file, `Scene ${src.number} has no image yet.`);
-    return { asset: srcImg, label: `Scene ${src.number} image` };
+    this.need(srcImg?.file, `${sceneLabel(src.number)} has no image yet.`);
+    return { asset: srcImg, label: `${sceneLabel(src.number)} image` };
   }
 
   async generateImage(id, { prompt, auto = true } = {}) {
     const s = this.scene(id);
-    this.need(!s.startImage, `Scene ${s.number} has no image of its own — it starts from Scene ${s.startImage?.from}${s.startImage?.mode === 'lastFrame' ? "'s last clip frame" : "'s image"}.`);
+    this.need(!s.startImage, `${sceneLabel(s.number)} has no image of its own — it starts from ${sceneLabel(s.startImage?.from)}${s.startImage?.mode === 'lastFrame' ? "'s last clip frame" : "'s image"}.`);
     const settings = this.getSettings();
     return this.task(`image:${id}`, `Image for scene ${s.number}`, async () => {
       const usePrompt = prompt || s.imagePrompt;
@@ -886,10 +889,10 @@ export class Pipeline {
         const file = await this.download(url, this.sub('images', `${fileTag(s)}_v${n}.png`));
         s.image = { ...s.image, status: 'done', took: Math.round((Date.now() - (s.image.at || Date.now())) / 1000), url, file, jobId, prompt: usePrompt, at: Date.now() };
         s.imageAttempts = [...(s.imageAttempts || []), { n, file, url, jobId, provider: 'higgsfield', prompt: usePrompt, at: Date.now() }];
-        this.log(`Scene ${s.number}: image v${n} ready (${s.image.model})`);
+        this.log(`${sceneLabel(s.number)}: image v${n} ready (${s.image.model})`);
       } catch (err) {
         s.image = { ...s.image, status: 'error', error: err.message };
-        this.log(`Scene ${s.number}: image failed — ${err.message}`);
+        this.log(`${sceneLabel(s.number)}: image failed — ${err.message}`);
         return;
       }
       if (auto && settings.autoQc) await this.#imageQcAndFix(s);
@@ -904,11 +907,11 @@ export class Pipeline {
     const verdict = manual && s.image.qc && !s.image.qc.pass ? s.image.qc : await this.#runImageQc(s);
     if (verdict.pass || (verdict.refused && !manual)) return;
     if (!manual) {
-      if (s.image.qc?.mode !== 'claude') { this.log(`Scene ${s.number}: image technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 9/10`); return; }
+      if (s.image.qc?.mode !== 'claude') { this.log(`${sceneLabel(s.number)}: image technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 9/10`); return; }
       const tries = (s.imageAttempts || []).length;
-      if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: image still failing QC after ${tries} attempts — needs human review`); return; }
+      if (tries > settings.qcMaxRetries) { this.log(`${sceneLabel(s.number)}: image still failing QC after ${tries} attempts — needs human review`); return; }
     }
-    this.log(`Scene ${s.number}: QC failed (${verdict.summary}) — regenerating ${verdict.fix_prompt ? 'with the corrected prompt' : 'with the current Image Prompt'}`);
+    this.log(`${sceneLabel(s.number)}: QC failed (${verdict.summary}) — regenerating ${verdict.fix_prompt ? 'with the corrected prompt' : 'with the current Image Prompt'}`);
     this.busy.delete(`image:${s.id}`);
     await this.generateImage(s.id, { prompt: verdict.fix_prompt || s.imagePrompt, auto: true });
   }
@@ -930,15 +933,15 @@ export class Pipeline {
     } catch (err) {
       s.image.qcStatus = 'error';
       s.image.qcError = err.message;
-      this.log(`Scene ${s.number}: image QC error — ${err.message}`);
+      this.log(`${sceneLabel(s.number)}: image QC error — ${err.message}`);
       return { pass: false, refused: true, summary: err.message };
     } finally { this.save(); }
   }
 
   async imageQc(id, { fix = false } = {}) {
     const s = this.scene(id);
-    this.need(!s.startImage, `Scene ${s.number} reuses Scene ${s.startImage?.from}'s picture — QC that scene instead.`);
-    this.need(s.image?.status === 'done', `Scene ${s.number} has no image yet.`);
+    this.need(!s.startImage, `${sceneLabel(s.number)} reuses ${sceneLabel(s.startImage?.from)}'s picture — QC that scene instead.`);
+    this.need(s.image?.status === 'done', `${sceneLabel(s.number)} has no image yet.`);
     if (fix) return this.#imageQcAndFix(s, { manual: true });
     return this.task(`imageqc:${id}`, `QC image ${s.number}`, () => this.#runImageQc(s));
   }
@@ -946,7 +949,7 @@ export class Pipeline {
   // ---------- 10. approval ----------
   approveImage(id, approved = true) {
     const s = this.scene(id);
-    this.need(!s.startImage, `Scene ${s.number} follows Scene ${s.startImage?.from}'s approval.`);
+    this.need(!s.startImage, `${sceneLabel(s.number)} follows ${sceneLabel(s.startImage?.from)}'s approval.`);
     this.need(!approved || s.image?.status === 'done', 'No image to approve.');
     s.imageApproved = approved;
     if (approved) s.imageApprovedAt = Date.now();
@@ -1016,7 +1019,7 @@ export class Pipeline {
   async generateClip(id, { prompt, auto = true } = {}) {
     const s = this.scene(id);
     const settings = this.getSettings();
-    this.need(this.imageApprovedFor(s), s.startImage ? `Approve Scene ${s.startImage.from}'s image first (Scene ${s.number} starts from it).` : `Approve scene ${s.number}'s image first.`);
+    this.need(this.imageApprovedFor(s), s.startImage ? `Approve ${sceneLabel(s.startImage.from)}'s image first (${sceneLabel(s.number)} starts from it).` : `Approve scene ${s.number}'s image first.`);
     return this.task(`clip:${id}`, `Clip for scene ${s.number}`, async () => {
       this.bindElements();
       const gen = this.gen();
@@ -1046,7 +1049,7 @@ export class Pipeline {
         const res = await this.hub.call('kling', 'image_to_video', {
           model: settings.clipModel, arguments: args,
           inputs: [{ name: inputName, inputType: 'URL', url: await this.klingUrlFor(start.asset) }],
-          rationale: `Scene ${s.number} clip for the user's kids' music video: approved keyframe as first frame, multi-shot camera per the SHOT beats, bound character elements.`,
+          rationale: `${sceneLabel(s.number)} clip for the user's kids' music video: approved keyframe as first frame, multi-shot camera per the SHOT beats, bound character elements.`,
         });
         const gid = findId(res, /generation_?id|task_?id/i);
         this.need(gid, `Kling returned no generation id: ${JSON.stringify(res).slice(0, 200)}`);
@@ -1056,10 +1059,10 @@ export class Pipeline {
         const file = await this.download(url, this.sub('clips', `${fileTag(s)}_v${n}.mp4`));
         s.clip = { ...s.clip, status: 'done', took: Math.round((Date.now() - (s.clip.at || Date.now())) / 1000), url, file, prompt: basePrompt, at: Date.now() };
         s.clipAttempts = [...(s.clipAttempts || []), { n, file, url, jobId: s.clip.jobId, prompt: basePrompt, at: Date.now() }];
-        this.log(`Scene ${s.number}: clip v${n} ready`);
+        this.log(`${sceneLabel(s.number)}: clip v${n} ready`);
       } catch (err) {
         s.clip = { ...s.clip, status: 'error', error: err.message };
-        this.log(`Scene ${s.number}: clip failed — ${err.message}`);
+        this.log(`${sceneLabel(s.number)}: clip failed — ${err.message}`);
         return;
       }
       if (auto && settings.autoQc && settings.autoClipQc) await this.#clipQcAndFix(s);
@@ -1075,12 +1078,12 @@ export class Pipeline {
     // Clips cost Kling credits: automatic runs never re-roll on a technical-only result, and only re-roll on a
     // Claude verdict when "Auto-regenerate clips" is on. Pressing Auto-fix / Regenerate with fix always re-rolls.
     if (!manual) {
-      if (verdict.mode !== 'claude') { this.log(`Scene ${s.number}: clip technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 13/14`); return; }
-      if (!settings.autoRegenClips) { this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — not regenerating automatically (Settings → Auto-regenerate clips is off). Use "Regenerate with fix" if you want a new version.`); return; }
+      if (verdict.mode !== 'claude') { this.log(`${sceneLabel(s.number)}: clip technical check flagged "${verdict.summary}" — not regenerating automatically; review it in Step 13/14`); return; }
+      if (!settings.autoRegenClips) { this.log(`${sceneLabel(s.number)}: clip QC failed (${verdict.summary}) — not regenerating automatically (Settings → Auto-regenerate clips is off). Use "Regenerate with fix" if you want a new version.`); return; }
       const tries = (s.clipAttempts || []).length;
-      if (tries > settings.qcMaxRetries) { this.log(`Scene ${s.number}: clip still failing QC after ${tries} attempts — needs human review`); return; }
+      if (tries > settings.qcMaxRetries) { this.log(`${sceneLabel(s.number)}: clip still failing QC after ${tries} attempts — needs human review`); return; }
     }
-    this.log(`Scene ${s.number}: clip QC failed (${verdict.summary}) — regenerating on Kling ${verdict.fix_prompt ? "with Claude's corrected Video Prompt" : 'with the current Video Prompt'}`);
+    this.log(`${sceneLabel(s.number)}: clip QC failed (${verdict.summary}) — regenerating on Kling ${verdict.fix_prompt ? "with Claude's corrected Video Prompt" : 'with the current Video Prompt'}`);
     this.busy.delete(`clip:${s.id}`);
     const fixed = verdict.fix_prompt ? composeVideoPrompt({ ...s, videoPrompt: verdict.fix_prompt }, this.p.script.sharedNegative) : undefined;
     await this.generateClip(s.id, { prompt: fixed, auto: true });
@@ -1126,14 +1129,14 @@ export class Pipeline {
     } catch (err) {
       s.clip.qcStatus = 'error';
       s.clip.qcError = err.message;
-      this.log(`Scene ${s.number}: clip QC error — ${err.message}`);
+      this.log(`${sceneLabel(s.number)}: clip QC error — ${err.message}`);
       return { pass: false, refused: true, summary: err.message };
     } finally { this.save(); }
   }
 
   async clipQc(id, { fix = false } = {}) {
     const s = this.scene(id);
-    this.need(s.clip?.status === 'done', `Scene ${s.number} has no clip yet.`);
+    this.need(s.clip?.status === 'done', `${sceneLabel(s.number)} has no clip yet.`);
     if (fix) return this.#clipQcAndFix(s, { manual: true });
     return this.task(`clipqc:${id}`, `QC clip ${s.number}`, () => this.#runClipQc(s));
   }
@@ -1157,7 +1160,7 @@ export class Pipeline {
   async clipHfUrl(s) {
     let url = this.knownHfUrl(s);
     if (!url) {
-      this.log(`Scene ${s.number}: uploading the clip to Higgsfield (once)`);
+      this.log(`${sceneLabel(s.number)}: uploading the clip to Higgsfield (once)`);
       url = (await this.sandbox.uploadLocal(s.clip.file)).url;
     }
     s.clip.hfUrl = url;
@@ -1179,6 +1182,12 @@ export class Pipeline {
   setOverlays(list) {
     this.p.overlays = list.map((o, i) => ({ id: o.id || `ov-${Date.now()}-${i}`, ...o }));
     this.save();
+  }
+
+  // Edit-only segments from the script (no new clip): cut from other scenes' clips in the final edit.
+  cutaways() {
+    if (!this.p?.script?.file || !fs.existsSync(this.p.script.file)) return [];
+    try { return parseCutaways(fs.readFileSync(this.p.script.file, 'utf8')); } catch { return []; }
   }
 
   // Option 2 of Step 15: everything needed to assemble the episode elsewhere (e.g. in a Claude chat) — the
@@ -1215,11 +1224,17 @@ export class Pipeline {
       ...(overlays.length ? ['| Text / image | Start | End | Position |', '|---|---|---|---|',
         ...overlays.map((o) => `| ${o.type === 'image' ? `[image] ${path.basename(o.file || '')}${o.hfUrl ? ` ${o.hfUrl}` : ''}` : `"${o.text}"`} | ${t(+o.start)} | ${t(+o.end)} | ${o.position || 'bottom'} |`)] : []),
     ];
-    const ids = ok.map((r) => `Scene ${r.scene}: ${r.jobId}`).join('\n');
+    const cuts = this.cutaways();
+    if (cuts.length) {
+      lines.push('', 'Edit-only segments (no new clip — cut from these scenes\' approved clips; a still = one frame held):',
+        '| Segment | Start | End | From | Kling generation ID of the source |', '|---|---|---|---|---|',
+        ...cuts.map((c) => { const r = rows.find((x) => x.scene === String(c.source)); return `| ${c.label} | ${t(c.start)} | ${t(c.end)} | ${sceneLabel(c.source)}${c.still ? ' (still)' : ''} | ${r?.jobId || '—'} |`; }));
+    }
+    const ids = ok.map((r) => `${sceneLabel(r.scene)}: ${r.jobId}`).join('\n');
     const text = lines.join('\n');
     const file = this.sub('final', `${slug(p.name)}_assembly.md`);
     fs.writeFileSync(file, text);
-    return { rows, text, ids, file, missing: rows.filter((r) => !r.approved || !r.jobId).map((r) => r.scene) };
+    return { rows, cuts, text, ids, file, missing: rows.filter((r) => !r.approved || !r.jobId).map((r) => r.scene) };
   }
 
   // Re-reads the overlays written in the script (.md). Replaces earlier script overlays; keeps logos/images and
@@ -1269,6 +1284,14 @@ export class Pipeline {
           clips.push({ url: hfUrl, start: r ? r.start : cursor, scene: String(s.number), lyric_at: lyricAt.get(String(s.number)) ?? null });
           cursor = (r ? r.start : cursor) + (s.duration || 5);
         }
+        // Edit-only segments written in the script (peeks, title card over a still, recap cuts): cut from the
+        // named scene's approved clip instead of freezing the previous clip through them.
+        for (const c of this.cutaways()) {
+          const src = this.findScene(c.source);
+          if (src?.clip?.file) clips.push({ url: await this.clipHfUrl(src), start: c.start, scene: `${c.label} · ${sceneLabel(c.source)}`, cut: !c.still, still: c.still, lyric_at: null });
+          else if (c.still && src?.image?.url) clips.push({ url: src.image.url, start: c.start, scene: `${c.label} · ${sceneLabel(c.source)}`, image: true, lyric_at: null });
+          else this.log(`Edit-only segment ${c.label} (${formatTime(c.start)}) needs ${sceneLabel(c.source)}'s clip — not available, the previous clip is held instead`);
+        }
         clips.sort((a, b) => a.start - b.start);
         if (clips.length) clips[0].start = 0;
         if (!p.overlays.some((o) => o.type === 'text') && p.script?.file && fs.existsSync(p.script.file)) {
@@ -1310,7 +1333,7 @@ export class Pipeline {
           const overlayText = p.overlays.map((o) => `${o.type === 'image' ? '[logo/image]' : `"${o.text}"`} ${formatTime(+o.start)}–${formatTime(+o.end)} at ${o.position}`).join('\n') || 'none';
           visual = await this.qc().checkClip({
             scene: { number: 'Final', name: p.name },
-            prompt: `Full assembled episode "${p.script.title}". Scenes in order:\n${p.scenes.map((s) => `${s.timecode} Scene ${s.number}: ${s.name}`).join('\n')}\n\nExpected overlays (these ARE allowed text):\n${overlayText}\n\nCheck overlays are legible, correctly timed and not covering faces, scene order is right, no black or broken frames. Read every overlay letter by letter: its spelling, capitalisation and punctuation must match the expected text exactly — report any typo, missing or swapped letter, or misspelled word as a major issue.`,
+            prompt: `Full assembled episode "${p.script.title}". Scenes in order:\n${p.scenes.map((s) => `${s.timecode} ${sceneLabel(s.number)}: ${s.name}`).join('\n')}\n\nExpected overlays (these ARE allowed text):\n${overlayText}\n\nCheck overlays are legible, correctly timed and not covering faces, scene order is right, no black or broken frames. Read every overlay letter by letter: its spelling, capitalisation and punctuation must match the expected text exactly — report any typo, missing or swapped letter, or misspelled word as a major issue.`,
             sheets, tech: { checks: result.checks }, characters: [],
           });
         }

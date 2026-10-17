@@ -12,7 +12,18 @@
 //
 // Also tolerates looser scripts: "## Scene 1: Title", "Image prompt: ..." on one line, etc.
 
-const SCENE_HEADING = /^#{1,6}\s*(?:\*\*)?\s*Scene\s+(\d+[a-z]?)\b\s*(?:[—–:\-.|]\s*)?(.*?)(?:\*\*)?\s*$/i;
+// A scene heading: "### Scene 8A — …" or a labelled scene such as "### Intro A — Hello! — 0:00.0–0:07.5",
+// "### Intro — …", "### Outro B — …", "### Bridge — …". Only blocks with an image/video prompt become scenes.
+export const SCENE_LABELS = 'Intro|Outro|Bridge|Hook|Cold[ -]Open|Opening|Ending|Finale|Sign[ -]Off';
+export const SCENE_TOKEN = `Scene\\s+\\d+[a-z]?|(?:${SCENE_LABELS})(?:\\s+(?:[A-Z]\\d*|\\d+[a-z]?)(?=\\s*(?:[—–:|.(-]|\\*\\*|$)))?`;
+const SCENE_HEADING = new RegExp(`^#{1,6}\\s*(?:\\*\\*)?\\s*(${SCENE_TOKEN})\\b\\s*(?:[—–:\\-.|]\\s*)?(.*?)(?:\\*\\*)?\\s*$`, 'i');
+// "Scene 8a" → "8A"-style number as written ("8a" kept); "intro  a" → "Intro A".
+export function sceneNumberOf(token) {
+  const t = String(token).trim().replace(/\s+/g, ' ');
+  const m = t.match(/^Scene\s+(\d+[a-z]?)$/i);
+  if (m) return m[1];
+  return t.split(' ').map((w) => w.split('-').map((x) => x[0].toUpperCase() + x.slice(1).toLowerCase()).join('-')).join(' ').replace(/ ([a-z])(\d*)$/i, (a, l, d) => ` ${l.toUpperCase()}${d}`);
+}
 const ANY_HEADING = /^#{1,6}\s+/;
 const IMAGE_LABEL = /^\s*(?:[-*]\s*)?(?:\*\*|__)?\s*(?:Image|Still|Keyframe|Seedream)\s+Prompt\s*:?\s*(?:\*\*|__)?\s*:?\s*(.*)$/i;
 const VIDEO_LABEL = /^\s*(?:[-*]\s*)?(?:\*\*|__)?\s*(?:Video|Kling|Motion|Animation)\s+Prompt\s*:?\s*(?:\*\*|__)?\s*:?\s*(.*)$/i;
@@ -44,7 +55,7 @@ export function parseScript(markdown) {
     if (/^\s*```/.test(line)) inFence = !inFence;
     const m = !inFence && line.match(SCENE_HEADING);
     if (m) {
-      current = { number: m[1], heading: m[2].trim(), body: [] };
+      current = { number: sceneNumberOf(m[1]), heading: m[2].trim(), body: [] };
       scenes.push(current);
       continue;
     }
@@ -162,7 +173,7 @@ function buildScene(raw, index) {
     .trim();
 
   return {
-    id: `scene-${number}`,
+    id: `scene-${String(number).replace(/\s+/g, '-')}`,
     index,
     number,
     name: name || `Scene ${number}`,
@@ -185,7 +196,9 @@ export function parseStartImage(startText, imagePrompt, ownNumber) {
   const pick = (text) => {
     // "Scene 8A", or a bare part number right after of/from/as/like ("frame of 8A", "same as 8A") —
     // capital letter only, so "3D cartoon", "2k" or "16:9" never count.
-    const m = (text || '').match(/\bScene\s+(\d+[a-z]?)\b/i) || (text || '').match(/\b(?:of|from|as|like)\s+(\d{1,3}[A-H])\b/);
+    const lab = (text || '').match(new RegExp(`\\b((?:${SCENE_LABELS})(?:\\s+(?:[A-Z]\\d*|\\d+[a-z]?))?)\\b(?!\\s*(?:section|song|music|tune))`, 'i'));
+    const m = (lab && !/\bScene\s+\d/i.test(text) ? [lab[0], sceneNumberOf(lab[1])] : null)
+      || (text || '').match(/\bScene\s+(\d+[a-z]?)\b/i) || (text || '').match(/\b(?:of|from|as|like)\s+(\d{1,3}[A-H])\b/);
     if (!m || m[1].toLowerCase() === String(ownNumber).toLowerCase()) return null;
     return { from: m[1], mode: lastFrame.test(text) ? 'lastFrame' : 'image', note: text.replace(/\*\*/g, '').trim() };
   };
@@ -253,7 +266,7 @@ export function composeVideoPrompt(scene, sharedNegative, { includeNegatives = t
 }
 
 export function fileTag(scene) {
-  const nn = String(scene.number).replace(/^\d+/, (d) => d.padStart(2, '0'));
+  const nn = String(scene.number).replace(/\s+/g, '').replace(/^\d+/, (d) => d.padStart(2, '0')); // 8A → 08A, Intro A → IntroA
   const slug = scene.name
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)
@@ -438,10 +451,96 @@ export function editingOverlays(scenes) {
   return out;
 }
 
-export function parseOverlays(markdown) {
+const TC = String.raw`\d+:\d{2}(?:\.\d+)?`;
+
+// "On-Screen Text" tables written as  Overlay | When (measured) | Where, e.g.
+//   Title card: "Johny Johny Yes Papa" + logo | 0:18.6–0:21.6 | Top half
+//   Name chip (JOHNY, PIP, MILO) | On each verse's first line: 0:27.8, 0:44.0, 1:00.0 | Top-left
+//   Big "?" | Intro B question (0:10.7–0:12.2) and Scene 7 freeze-frame (~1:15.3) | Top center
+// A list of words in brackets is spread over the list of times in order; a single time shows for 3 s.
+// Rows about a logo with no quoted text are skipped (add the logo image by hand).
+function whenOverlays(t) {
+  const wi = t.headers.findIndex((h) => /when|time/.test(h));
+  const oi = t.headers.findIndex((h) => /overlay|text|caption|what|chip/.test(h));
+  const pi = t.headers.findIndex((h) => /where|position/.test(h));
+  if (wi < 0 || oi < 0 || wi === oi) return [];
+  const out = [];
+  for (const r of t.rows) {
+    const what = r[oi] || ''; const when = r[wi] || '';
+    const quoted = [...what.matchAll(/["“]([^"”]+)["”]/g)].map((m) => m[1].trim());
+    if (/logo/i.test(what) && !quoted.length) continue;
+    const list = what.match(/\(([^)]+)\)/);
+    const items = list ? list[1].split(/\s*,\s*/).map((x) => x.trim()).filter((x) => /[A-Z]/.test(x) && x.length <= 30) : [];
+    const ranges = [...when.matchAll(new RegExp(`(${TC})\\s*[–—-]\\s*(${TC})`, 'g'))].map((m) => [parseTime(m[1]), parseTime(m[2])]);
+    const singles = [...when.replace(new RegExp(`(${TC})\\s*[–—-]\\s*(${TC})`, 'g'), ' ').matchAll(new RegExp(TC, 'g'))].map((m) => parseTime(m[0]));
+    const slots = [...ranges, ...singles.map((x) => [x, x + 3])].sort((a, b) => a[0] - b[0]);
+    if (!slots.length) continue;
+    const position = normPos(pi >= 0 ? r[pi] : '');
+    if (items.length > 1 && items.length === slots.length && !quoted.length) {
+      slots.forEach(([a, b], i) => out.push({ type: 'text', text: items[i], start: a, end: b, position, source: 'script' }));
+    } else {
+      const text = quoted[0] || items.join(' ') || what.replace(/\(.*?\)/g, '').trim();
+      for (const [a, b] of slots) out.push({ type: 'text', text, start: a, end: b, position, source: 'script' });
+    }
+  }
+  return out;
+}
+
+// Edit-only segments: parts of the song that get no new clip but are cut from other scenes, e.g. timing-table
+// rows "Promise peeks | 0:14.4 | 0:18.6 | No new clip: one peek per word, from Scenes 2, 4, 6, 9",
+// "Title card | 0:18.6 | 0:21.6 | Editing: title + logo over a still of Intro A", and "### Recap — 2:01.6–2:10.6
+// (no new clip)" blocks that give each cut its own time ("Sugar 2:01.6–2:03.4 (Scene 2, nose boop)").
+// Returns [{ start, end, source, still, label }] sorted by start.
+const REF = String.raw`(?:Scene\s+(\d+[a-z]?)|((?:${SCENE_LABELS})\s+[A-Z]\d*))`;
+export function parseCutaways(rawMarkdown) {
+  const md = unescapeMarkdown(rawMarkdown);
+  const refOf = (m) => (m[1] ? m[1] : sceneNumberOf(m[2]));
+  // 1) explicit cuts inside "(no new clip)" blocks
+  const explicit = [];
+  const lines = md.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^#{1,6}\s/.test(lines[i]) || !/no new clip/i.test(lines[i])) continue;
+    const label = lines[i].replace(/^#+\s*/, '').split(/\s+[—–-]\s+/)[0].trim();
+    let body = '';
+    for (let j = i + 1; j < lines.length && !/^#{1,6}\s/.test(lines[j]); j++) body += `${lines[j]}\n`;
+    for (const m of body.matchAll(new RegExp(`(${TC})\\s*[–—-]\\s*(${TC})\\s*\\(\\s*${REF}`, 'gi'))) {
+      explicit.push({ start: parseTime(m[1]), end: parseTime(m[2]), source: refOf([null, m[3], m[4]]), still: false, label });
+    }
+    for (const m of body.matchAll(new RegExp(`from\\s+(${TC})\\s+to\\s+(${TC})[^.;\\n]*?${REF}`, 'gi'))) {
+      explicit.push({ start: parseTime(m[1]), end: parseTime(m[2]), source: refOf([null, m[3], m[4]]), still: false, label });
+    }
+  }
+  // 2) timing-table rows marked "No new clip" / "Editing"
+  const out = [...explicit];
+  for (const t of parseTables(md)) {
+    const si = t.headers.findIndex((h) => /^start|measured start/.test(h));
+    const ei = t.headers.findIndex((h) => /^end|measured end/.test(h));
+    if (si < 0 || ei < 0) continue;
+    for (const r of t.rows) {
+      const text = r.join(' | ');
+      if (!/no new clip|\bediting\s*:/i.test(text)) continue;
+      const start = parseTime(r[si]); const end = parseTime(r[ei]);
+      if (start == null || end == null || end <= start) continue;
+      if (explicit.some((x) => x.start >= start - 0.05 && x.end <= end + 0.05)) continue; // the block already gives the cuts
+      const label = r[0];
+      const still = text.match(new RegExp(`still\\s+of\\s+${REF}`, 'i'));
+      if (still) { out.push({ start, end, source: refOf([null, still[1], still[2]]), still: true, label }); continue; }
+      const list = text.match(/Scenes?\s+((?:\d+[a-z]?)(?:\s*(?:,|and|&)\s*\d+[a-z]?)*)/i);
+      const sources = list ? list[1].match(/\d+[a-z]?/g) : [];
+      if (!sources.length) continue;
+      const step = (end - start) / sources.length;
+      sources.forEach((src, k) => out.push({ start: Math.round((start + k * step) * 100) / 100, end: Math.round((start + (k + 1) * step) * 100) / 100, source: src, still: false, label }));
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+export function parseOverlays(rawMarkdown) {
+  const markdown = unescapeMarkdown(rawMarkdown);
   const out = [];
   for (const t of parseTables(markdown)) {
     if (!/overlay|on-screen text|caption/i.test(t.heading)) continue;
+    if (t.headers.some((h) => /when/.test(h))) { out.push(...whenOverlays(t)); continue; }
     const ti = t.headers.findIndex((h) => /text|caption|overlay/.test(h));
     const si = t.headers.findIndex((h) => /start|in\b/.test(h));
     const ei = t.headers.findIndex((h) => /end|out\b/.test(h));
@@ -458,6 +557,8 @@ export function parseOverlays(markdown) {
 
 function normPos(p) {
   p = (p || '').toLowerCase();
+  if (/top[- ]?left|upper[- ]?left/.test(p)) return 'top-left';
+  if (/top[- ]?right|upper[- ]?right/.test(p)) return 'top-right';
   if (/top/.test(p)) return 'top';
   if (/center|middle/.test(p)) return 'center';
   if (/lower|third/.test(p)) return 'lower-third';

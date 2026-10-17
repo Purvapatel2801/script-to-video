@@ -18,8 +18,13 @@ def step(msg):
 step("download")
 urllib.request.urlretrieve(M["song_url"], "song_in")
 song_dur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "song_in"]).stdout)
+# Edit-only cuts reuse other scenes' clips: download each URL once.
+got = {}
 for i, c in enumerate(M["clips"]):
-    urllib.request.urlretrieve(c["url"], f"c{i:03d}.mp4")
+    if c["url"] not in got:
+        got[c["url"]] = f"src{len(got):03d}" + (".png" if c.get("image") else ".mp4")
+        urllib.request.urlretrieve(c["url"], got[c["url"]])
+    c["file"] = got[c["url"]]
 for i, o in enumerate(M.get("overlays", [])):
     if o.get("type") == "image" and o.get("url"):
         urllib.request.urlretrieve(o["url"], f"ov{i:03d}.png")
@@ -35,7 +40,17 @@ for i, c in enumerate(M["clips"]):
     end = M["clips"][i + 1]["start"] if i + 1 < len(M["clips"]) else song_dur
     f0, f1 = round(start * FPS), round(end * FPS)
     nframes = max(1, f1 - f0)
-    src = f"c{i:03d}.mp4"
+    src = c["file"]
+    target = nframes / FPS
+    base = (f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
+            f"fps={FPS},setsar=1")
+    if c.get("image"):
+        # A still picture (e.g. a title card over a scene image that has no clip).
+        run(["ffmpeg", "-y", "-loglevel", "error", "-loop", "1", "-i", src, "-vf", base, "-frames:v", str(nframes), "-an",
+             "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p", "-video_track_timescale", str(FPS * 1000), f"s{i:03d}.mp4"])
+        segs.append(f"s{i:03d}.mp4")
+        timeline.append({"scene": c.get("scene"), "start": round(f0 / FPS, 3), "end": round(f1 / FPS, 3), "trimmed_lead": 0, "held_end": 0, "kind": "image"})
+        continue
     cdur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", src]).stdout)
     # Kling clips often open with the start image held still for a few frames; skip that hold so the motion
     # lands on the lyric instead of starting late.
@@ -46,16 +61,21 @@ for i, c in enumerate(M["clips"]):
         en = re.search(r"freeze_end: ([\d.]+)", fz)
         if st and en and float(st.group(1)) < 0.05:
             lead = min(MAX_LEAD, float(en.group(1)))
-    usable = max(0.1, cdur - lead)
-    pad = max(0.0, nframes / FPS - usable) + 2.0 / FPS
-    vf = (f"scale={W}:{H}:force_original_aspect_ratio=decrease:flags=lanczos,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2,"
-          f"fps={FPS},setsar=1,tpad=stop_mode=clone:stop_duration={pad:.3f}")
-    run(["ffmpeg", "-y", "-loglevel", "error", *(["-ss", f"{lead:.3f}"] if lead > 0 else []), "-i", src, "-vf", vf,
+    offset, kind = lead, "clip"
+    if c.get("still"):
+        kind = "still"  # one frame held (title card over a still)
+    elif c.get("cut"):
+        kind = "cut"    # a peek from another scene: take it from the middle of that clip, where the action is
+        offset = max(lead, (cdur - target) / 2)
+    usable = 1.0 / FPS if kind == "still" else max(0.1, cdur - offset)
+    pad = max(0.0, target - usable) + 2.0 / FPS
+    vf = base + (",trim=end_frame=1,setpts=PTS-STARTPTS" if kind == "still" else "") + f",tpad=stop_mode=clone:stop_duration={pad:.3f}"
+    run(["ffmpeg", "-y", "-loglevel", "error", *(["-ss", f"{offset:.3f}"] if offset > 0 else []), "-i", src, "-vf", vf,
          "-frames:v", str(nframes), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
          "-video_track_timescale", str(FPS * 1000), f"s{i:03d}.mp4"])
     segs.append(f"s{i:03d}.mp4")
     timeline.append({"scene": c.get("scene"), "start": round(f0 / FPS, 3), "end": round(f1 / FPS, 3), "trimmed_lead": round(lead, 2),
-                     "held_end": round(max(0.0, nframes / FPS - usable), 2)})
+                     "held_end": 0 if kind == "still" else round(max(0.0, target - usable), 2), "kind": kind})
 with open("list.txt", "w") as f:
     f.writelines(f"file '{s}'\n" for s in segs)
 run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "video.mp4"])
@@ -64,6 +84,8 @@ step("overlays")
 font = run(["fc-match", "-f", "%{file}", "Montserrat:bold"]).stdout or "DejaVuSans-Bold"
 inputs, chain, last = ["-i", "video.mp4"], [], "[0:v]"
 pos_xy = {"top": ("(w-text_w)/2", "h*0.07"), "center": ("(w-text_w)/2", "(h-text_h)/2"),
+          "top-left": ("w*0.04", "h*0.06"), "top-right": ("w-text_w-w*0.04", "h*0.06"),
+          "bottom-left": ("w*0.04", "h*0.88-text_h"), "bottom-right": ("w-text_w-w*0.04", "h*0.88-text_h"),
           "bottom": ("(w-text_w)/2", "h*0.86-text_h"), "lower-third": ("w*0.06", "h*0.72")}
 img_xy = {"top-left": ("W*0.03", "H*0.04"), "top-right": ("W-w-W*0.03", "H*0.04"), "bottom-left": ("W*0.03", "H-h-H*0.04"),
           "bottom-right": ("W-w-W*0.03", "H-h-H*0.04"), "center": ("(W-w)/2", "(H-h)/2"), "top": ("(W-w)/2", "H*0.04"),
@@ -139,7 +161,7 @@ bad = [(s_, d) for s_, d in off if abs(d) > 0.25]
 if off:
     checks.append({"name": "Scenes start on their lyrics (±0.25 s)", "pass": not bad,
                    "detail": ", ".join(f"scene {s_}: {d:+.2f}s" for s_, d in bad) if bad else f"{len(off)} scene(s) checked against the song"})
-long_holds = [t for t in timeline if t["held_end"] > 1.0]
+long_holds = [t for t in timeline if t["held_end"] > 1.0 and t.get("kind") == "clip"]
 if long_holds:
     checks.append({"name": "Clips cover their scene time", "pass": True,
                    "detail": "held last frame: " + ", ".join(f"scene {t['scene']} {t['held_end']}s" for t in long_holds)})
