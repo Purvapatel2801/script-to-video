@@ -49,17 +49,17 @@ function background(promise) {
 
 // Runs a batch a few at a time (Settings → Parallel jobs). With `kind`, the waiting scenes show as "Queued".
 async function runBatch(ids, fn, kind) {
-  const queue = kind ? P.enqueue(kind, ids) : [...ids];
+  const queue = kind ? pipeline.enqueue(kind, ids) : [...ids];
   const worker = async () => {
     while (queue.length) {
       const id = queue.shift();
-      if (kind && !P.dequeue(kind, id)) continue;
+      if (kind && !pipeline.dequeue(kind, id)) continue;
       await fn(id).catch((e) => log(`Error: ${e.message}`));
     }
   };
   try {
     await Promise.all(Array.from({ length: Math.min(settings().batchConcurrency || 2, queue.length) }, worker));
-  } finally { if (kind) P.clearQueue(kind); }
+  } finally { if (kind) pipeline.clearQueue(kind); }
 }
 
 // ---------- Claude Doc → Markdown export bridge ----------
