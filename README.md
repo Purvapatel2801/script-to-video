@@ -115,3 +115,21 @@ renderer/              Wizard UI
 - **Sign-in**: uses loopback port `47823`. Allow it if Windows Firewall asks.
 - **Kling result links**: expire after 24 hours. The app downloads every result straight away, and re-uploads local files to Kling when it needs them again.
 - **Sandbox restarted mid-job**: retry the step. Every job downloads its own inputs again.
+
+## Shorts Studio (9:16) — separate from Script → Video
+
+Click **Shorts Studio** in the top bar. It has its own folder (`Documents/S2V Shorts` by default), its own settings and its own channels; episodes are not touched.
+
+| Step | What happens |
+|---|---|
+| 1 Source | Choose a finished MP4 (e.g. an episode's `final/…_Full.mp4`), pick one of **My YouTube videos**, or paste a YouTube link (imported free through vidIQ). |
+| 2 Best moments | The Higgsfield sandbox scores every window of the chosen length (15–60 s) on energetic audio, a strong first 3 seconds, lines the song repeats (chorus) and lively cutting, skipping the intro logo and end screen. The top 5 show with thumbnails; pick one or type your own start/end. |
+| 3 Reframe | **Smart crop** follows the action, **Center crop**, or **whole frame on a blurred background**. Optional hook title (first 2.5 s) and big song captions (editable, from the song's words). Rendered 1080×1920, 30 fps, −14 LUFS. |
+| 4 Preview | Phone-sized player, checks (vertical, 3–90 s, audio) and a frame strip. |
+| 5 Details | Title (#Shorts), description, tags, Instagram and Facebook captions with hashtags — written by Claude if an Anthropic key is set, else from a template. All editable. |
+| 6 Publish | One button each: **YouTube** (Data API upload, made-for-kids flag, visibility), **Instagram Reels** and **Facebook Page Reels** (Meta Graph API). |
+
+**One-time setup (Shorts settings):**
+- **YouTube:** Google Cloud console → enable *YouTube Data API v3* → OAuth client type *Desktop app* → add yourself as a test user → paste client ID + secret → **Connect YouTube**.
+- **Instagram + Facebook:** a Meta app → Graph API Explorer → long-lived user token with `pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic, instagram_content_publish` → **Connect** (the Instagram account must be a Business/Creator account linked to the Page).
+- **vidIQ** (optional): only needed to import YouTube videos by link.

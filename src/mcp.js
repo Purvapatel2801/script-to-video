@@ -12,6 +12,7 @@ export const CALLBACK_PORT = 47823;
 export const SERVERS = {
   higgsfield: { label: 'Higgsfield', url: 'https://mcp.higgsfield.ai/mcp' },
   kling: { label: 'Kling', url: 'https://kling.ai/mcp' },
+  vidiq: { label: 'vidIQ', url: 'https://mcp.vidiq.com/mcp' }, // Shorts Studio only: imports YouTube videos
 };
 
 class StoredOAuthProvider {

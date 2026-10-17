@@ -13,6 +13,9 @@ const CHANNELS = [
   'image:attempt', 'clip:generate', 'clips:generate', 'clip:qc', 'clips:qc', 'clip:approve', 'clip:attempt', 'overlays:set', 'overlays:reload', 'final:metadata',
   'overlay:image', 'final:assemble', 'final:download', 'settings:save', 'apikey:save', 'servers:save', 'mcp:connect', 'mcp:signout',
   'mcp:credits', 'open:path', 'open:show', 'spell:ok',
+  'shorts:state', 'shorts:create', 'shorts:open', 'shorts:source:file', 'shorts:source:youtube', 'shorts:myvideos', 'shorts:analyze', 'shorts:pick',
+  'shorts:style', 'shorts:render', 'shorts:meta:write', 'shorts:meta:set', 'shorts:publish', 'shorts:settings:save', 'shorts:folder', 'shorts:logo',
+  'shorts:youtube:client', 'shorts:youtube:connect', 'shorts:youtube:signout', 'shorts:meta:connect', 'shorts:meta:signout', 'shorts:vidiq:connect',
 ];
 
 // Electron's built-in spell checker (the system dictionary on Windows) for overlay captions.
@@ -26,7 +29,7 @@ contextBridge.exposeInMainWorld('studio', {
     return invoke(channel, ...args);
   },
   on: (channel, fn) => {
-    if (!['project:changed', 'log', 'status', 'toast'].includes(channel)) return;
+    if (!['project:changed', 'shorts:changed', 'log', 'status', 'toast'].includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },
 });

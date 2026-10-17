@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpHub } from './mcp.js';
 import { Pipeline, STEPS, PIPELINE_DEFAULTS } from './pipeline.js';
+import { ShortsStudio, SHORTS_DEFAULTS } from './shorts/studio.js';
+import { Sandbox } from './sandbox.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let win;
@@ -39,6 +41,17 @@ const pipeline = new Pipeline({
   getSettings: settings,
   getApiKey: () => config.anthropicApiKey || process.env.ANTHROPIC_API_KEY || '',
   emit: send,
+});
+
+// Shorts Studio: a separate workflow (own folders, settings and shorts:* channels) that turns a finished long
+// video into a 9:16 Short and publishes it. It shares only the MCP connections and the Higgsfield sandbox.
+const shortsSettings = () => ({ ...SHORTS_DEFAULTS, ...(config.shortsSettings || {}) });
+const shorts = new ShortsStudio({
+  hub, sandbox: new Sandbox(hub, log), store, log, emit: send,
+  getSettings: shortsSettings,
+  getApiKey: () => config.anthropicApiKey || process.env.ANTHROPIC_API_KEY || '',
+  getRoot: () => shortsSettings().dir || path.join(app.getPath('documents'), 'S2V Shorts'),
+  openBrowser: (url) => shell.openExternal(url),
 });
 
 // Long-running work runs in the background; failures surface as a log line + toast.
@@ -254,6 +267,32 @@ function registerIpc() {
     }
     return out;
   });
+  // ---------- Shorts Studio ----------
+  handle('shorts:state', () => ({ ...shorts.view(), list: shorts.list() }));
+  handle('shorts:create', (name) => shorts.create(name));
+  handle('shorts:open', (dir) => shorts.open(dir));
+  handle('shorts:source:file', async () => {
+    const f = await pick({ title: 'Choose the long video (16:9 MP4)', filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'm4v'] }], properties: ['openFile'] });
+    return f && background(shorts.setSourceFile(f));
+  });
+  handle('shorts:source:youtube', (url, info) => background(shorts.setSourceYouTube(url, info || {})));
+  handle('shorts:myvideos', () => shorts.youtube.myVideos(30));
+  handle('shorts:analyze', () => background(shorts.analyze()));
+  handle('shorts:pick', (sel) => shorts.pick(sel));
+  handle('shorts:style', (patch) => shorts.setStyle(patch));
+  handle('shorts:render', () => background(shorts.render()));
+  handle('shorts:meta:write', (useClaude) => shorts.writeMeta({ useClaude }));
+  handle('shorts:meta:set', (patch) => shorts.setMeta(patch));
+  handle('shorts:publish', (platform) => background(shorts.publish(platform)));
+  handle('shorts:settings:save', (patch) => { config.shortsSettings = { ...(config.shortsSettings || {}), ...patch }; saveConfig(); return shortsSettings(); });
+  handle('shorts:folder', async () => { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
+  handle('shorts:logo', async () => pick({ title: 'Choose a logo (PNG)', filters: [{ name: 'Images', extensions: ['png'] }], properties: ['openFile'] }));
+  handle('shorts:youtube:client', (clientId, clientSecret) => { store.set('shorts:google', { ...(store.get('shorts:google') || {}), clientId: clientId?.trim(), ...(clientSecret ? { clientSecret: clientSecret.trim() } : {}) }); return shorts.view(); });
+  handle('shorts:youtube:connect', async () => { await shorts.youtube.signIn(); return shorts.view(); });
+  handle('shorts:youtube:signout', () => { shorts.youtube.signOut(); return shorts.view(); });
+  handle('shorts:meta:connect', async (token, pageId) => { await shorts.meta.connect(token?.trim(), pageId); return shorts.view(); });
+  handle('shorts:meta:signout', () => { shorts.meta.signOut(); return shorts.view(); });
+  handle('shorts:vidiq:connect', async () => { await hub.connect('vidiq'); return shorts.view(); });
   handle('open:path', (p) => shell.openPath(p));
   handle('open:show', (p) => shell.showItemInFolder(p));
 }

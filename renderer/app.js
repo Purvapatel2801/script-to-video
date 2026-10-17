@@ -55,6 +55,14 @@ function render() {
   renderChrome();
   const scroll = $('#panel').scrollTop;
   renderPass++;
+  // Shorts Studio (renderer/shorts.js) is a separate screen with its own state; the episode steps are untouched.
+  if (typeof SH !== 'undefined' && SH.on) {
+    const clean = (a) => a.flat(Infinity).filter((x) => x != null && x !== false && x !== '');
+    $('#stepper').replaceChildren(...clean(shortsNav()));
+    $('#panel').replaceChildren(...clean(shortsView()));
+    $('#panel').scrollTop = scroll;
+    return;
+  }
   if (mediaCache.size > 400) mediaCache.clear();
   const nodes = (VIEWS[current] || VIEWS.folder)().flat(Infinity).filter((x) => x != null && x !== false && x !== '' && x !== 0);
   $('#panel').replaceChildren(...nodes);

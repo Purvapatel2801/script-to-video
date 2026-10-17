@@ -15,6 +15,7 @@
     <div class="conn" data-key="higgsfield"><span class="dot"></span>Higgsfield<button class="link conn-btn">Connect</button></div>
     <div class="conn" data-key="kling"><span class="dot"></span>Kling<button class="link conn-btn">Connect</button></div>
     <div id="qc-chip" class="conn"><span class="dot"></span>AI QC</div>
+    <button id="btn-shorts">Shorts Studio</button>
     <button id="btn-credits">Credits</button>
     <button id="btn-settings">Settings</button>
   </header>
@@ -92,6 +93,47 @@
     </form>
   </dialog>
 
+  <dialog id="shorts-settings">
+    <form method="dialog" class="settings-form">
+      <h2>Shorts settings</h2>
+      <fieldset>
+        <legend>Shorts (separate from Script → Video)</legend>
+        <label>Shorts folder <input name="dir" /> <button type="button" class="link" id="sh-dir">Choose…</button></label>
+        <label>Default length <select name="length"><option value="15">15 s</option><option value="20">20 s</option><option value="30">30 s</option><option value="45">45 s</option><option value="60">60 s</option></select></label>
+        <label>Reframe <select name="mode"><option value="smart">Smart crop (follows the action)</option><option value="crop">Center crop</option><option value="blur">Whole frame on blurred background</option></select></label>
+        <label class="check"><input name="hook" type="checkbox" /> Hook title for the first 2.5 s</label>
+        <label class="check"><input name="captions" type="checkbox" /> Big song captions</label>
+        <label>Transcription model <select name="whisperModel"><option>base</option><option>small</option><option>medium</option></select></label>
+        <label>Logo (PNG, top-right) <input name="logoFile" /> <button type="button" class="link" id="sh-logo">Choose…</button></label>
+        <label>Channel hashtags <input name="hashtags" /></label>
+        <label>Details writer (Claude model) <input name="metaModel" /></label>
+        <label>YouTube visibility <select name="privacy"><option>public</option><option>unlisted</option><option>private</option></select></label>
+        <label>YouTube category <select name="categoryId"><option value="10">Music</option><option value="27">Education</option><option value="1">Film &amp; Animation</option><option value="24">Entertainment</option></select></label>
+        <label class="check"><input name="madeForKids" type="checkbox" /> Made for kids (children’s channel)</label>
+      </fieldset>
+      <fieldset>
+        <legend>YouTube — Google sign-in</legend>
+        <div class="small muted">Google Cloud console → APIs &amp; Services: enable “YouTube Data API v3”, create an OAuth client of type “Desktop app”, add yourself as a test user, then paste its ID and secret here.</div>
+        <label>OAuth client ID <input name="ytClientId" placeholder="….apps.googleusercontent.com (blank keeps the saved one)" /></label>
+        <label>Client secret <input name="ytClientSecret" type="password" placeholder="blank keeps the saved one" autocomplete="off" /></label>
+        <div class="row"><button type="button" id="sh-yt-save">Save client</button><button type="button" class="primary" id="sh-yt-connect">Connect YouTube</button><button type="button" class="link" id="sh-yt-out">Sign out</button><span id="sh-yt-status" class="small muted"></span></div>
+      </fieldset>
+      <fieldset>
+        <legend>Instagram + Facebook Page — Meta</legend>
+        <div class="small muted">Meta for Developers app → Graph API Explorer: generate a long-lived user token with pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic, instagram_content_publish. The Instagram account must be a Business/Creator account linked to the Page.</div>
+        <label>User access token <input name="metaToken" type="password" autocomplete="off" /></label>
+        <label>Page ID (optional, first Page if blank) <input name="metaPage" /></label>
+        <div class="row"><button type="button" class="primary" id="sh-meta-connect">Connect</button><button type="button" class="link" id="sh-meta-out">Sign out</button><span id="sh-meta-status" class="small muted"></span></div>
+      </fieldset>
+      <fieldset>
+        <legend>vidIQ (imports YouTube videos by link)</legend>
+        <div class="row"><button type="button" id="sh-vidiq">Connect vidIQ</button><span id="sh-vidiq-status" class="small muted"></span></div>
+      </fieldset>
+      <div class="row end"><button value="cancel">Close</button><button value="save" class="primary">Save</button></div>
+    </form>
+  </dialog>
+
   <script src="app.js"></script>
+  <script src="shorts.js"></script>
 </body>
 </html>
