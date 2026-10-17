@@ -5,7 +5,7 @@
 const SH = { on: false, state: null, myVideos: null, ytLink: '', metaToken: '' };
 
 async function shortsRefresh() {
-  SH.state = await call('shorts:state');
+  try { SH.state = await call('shorts:state'); SH.error = null; } catch (e) { SH.error = e.message; }
   render();
 }
 studio.on('shorts:changed', (v) => { if (SH.state) { SH.state = { ...SH.state, ...v }; if (SH.on) render(); } });
@@ -34,7 +34,11 @@ function shortsNav() {
 
 function shortsView() {
   const s = SH.state;
-  if (!s) { shortsRefresh(); return [h('div.muted', 'Loading…')]; }
+  if (!s) {
+    if (!SH.error) shortsRefresh();
+    return [h('div.panel-head', h('h2', 'Shorts Studio — 9:16 Shorts'), h('button', { onclick: openShortsSettings }, 'Shorts settings')),
+      SH.error ? h('div.box.warn', `Shorts Studio could not load: ${SH.error}. Restart the app after “git pull” (npm start).`) : h('div.muted', 'Loading…')];
+  }
   const sh = s.short;
   const head = [h('div.panel-head', h('h2', 'Shorts Studio — 9:16 Shorts'), h('button', { onclick: openShortsSettings }, 'Shorts settings')),
     h('p.muted', 'Pick a finished long video, let the app find its best moments, reframe to 1080×1920 with captions, preview, then publish to YouTube, Instagram and Facebook — one button each.')];
@@ -145,10 +149,11 @@ function playSourceMoment(file, a, b) {
 
 // ---------------- Shorts settings dialog ----------------
 async function openShortsSettings() {
-  const s = SH.state; const st = s.settings; const acc = s.accounts;
+  const s = SH.state || { settings: {}, accounts: { youtube: {}, meta: {} }, root: '' };
+  const st = s.settings; const acc = s.accounts;
   const d = $('#shorts-settings');
   const f = (n) => d.querySelector(`[name="${n}"]`);
-  f('dir').value = st.dir || s.root; f('hashtags').value = st.hashtags; f('mode').value = st.mode; f('length').value = st.length;
+  f('dir').value = st.dir || s.root || ''; f('hashtags').value = st.hashtags || ''; f('mode').value = st.mode; f('length').value = st.length;
   f('whisperModel').value = st.whisperModel; f('privacy').value = st.privacy; f('categoryId').value = st.categoryId; f('metaModel').value = st.metaModel;
   f('captions').checked = !!st.captions; f('hook').checked = !!st.hook; f('madeForKids').checked = !!st.madeForKids; f('logoFile').value = st.logoFile || '';
   d.querySelector('#sh-yt-status').textContent = acc.youtube.connected ? `Connected: ${acc.youtube.channel?.title || 'YouTube'}` : acc.youtube.hasClient ? 'Client saved — click Connect YouTube' : 'Not set up';
@@ -186,5 +191,6 @@ $('#btn-shorts').addEventListener('click', () => {
   SH.on = !SH.on;
   document.body.classList.toggle('shorts-mode', SH.on);
   $('#btn-shorts').textContent = SH.on ? '← Script → Video' : 'Shorts Studio';
+  $('#btn-settings').textContent = SH.on ? 'Shorts settings' : 'Settings';
   if (SH.on) shortsRefresh(); else render();
 });

@@ -716,6 +716,8 @@ $('#btn-credits').addEventListener('click', async () => {
 
 const form = $('.settings-form');
 $('#btn-settings').addEventListener('click', async () => {
+  // In Shorts Studio this button opens the Shorts settings (renderer/shorts.js), not the episode settings.
+  if (typeof SH !== 'undefined' && SH.on) { if (!SH.state) await shortsRefresh(); return openShortsSettings(); }
   await refresh();
   const s = S.settings;
   const f = form.elements;
