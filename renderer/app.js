@@ -32,7 +32,7 @@ const P = () => S.project;
 const sceneLabel = (n) => (/^\d/.test(String(n ?? '')) ? `Scene ${n}` : String(n ?? '?')); // "Scene 8A", "Intro A"
 
 const claudeQc = () => S.settings.qcMode === 'claude';
-const CLIP_MODEL_LABELS = { 'kling-video-v4_0': 'Kling 4.0', 'kling-video-v3_0': 'Kling 3.0', 'kling-video-v3_0_omni': 'Kling 3.0 Omni' };
+const CLIP_MODEL_LABELS = { 'kling-video-v4_0': 'Kling 4.0', 'kling-video-v3_0': 'Kling 3.0', 'kling-video-v3_0_omni': 'Kling 3.0 Omni', seedance_2_5: 'Higgsfield Seedance 2.5' };
 const clipModelLabel = (m) => CLIP_MODEL_LABELS[m] || m || 'Kling';
 const fmt = (sec) => (sec == null ? '—' : `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`);
 const busy = (key) => !!P()?.busy?.[key];
@@ -111,16 +111,16 @@ const copyText = async (text, what) => {
 const metaView = (d) => {
   if (!d) return h('div.small.muted', 'Loading…');
   return [
-    d.missing.length ? h('div.box.warn', `⚠ Not approved or no Kling generation ID: scenes ${d.missing.join(', ')}. Approve their clips in Step 14 (clips made before this update may have no saved ID — regenerate or look them up in Kling).`) : h('div.small.ok', `✓ ${d.rows.length} approved clips with Kling generation IDs`),
+    d.missing.length ? h('div.box.warn', `⚠ Not approved or no generation ID: scenes ${d.missing.join(', ')}. Approve their clips in Step 14 (clips made before this update may have no saved ID — regenerate or look them up in Kling/Higgsfield).`) : h('div.small.ok', `✓ ${d.rows.length} approved clips with generation IDs`),
     h('div.toolbar',
       h('button.primary', { onclick: () => copyText(d.text, 'Assembly brief') }, 'Copy all for Claude'),
-      h('button', { onclick: () => copyText(d.ids, 'Scene → Kling ID list') }, 'Copy IDs only'),
+      h('button', { onclick: () => copyText(d.ids, 'Scene → generation ID list') }, 'Copy IDs only'),
       h('button', { onclick: async () => { asm.data = await call('final:metadata'); render(); } }, 'Refresh'),
       h('button', { onclick: () => call('open:show', d.file) }, 'Show .md file'),
       h('span.small.muted', d.file)),
-    h('div.box', h('table', h('tr', ...['#', 'Scene', 'Name', 'Start', 'End', 'Length', 'Kling generation ID', 'Version', 'Lyric at', ''].map((x) => h('th', x))),
+    h('div.box', h('table', h('tr', ...['#', 'Scene', 'Name', 'Start', 'End', 'Length', 'Generation ID', 'Version', 'Lyric at', ''].map((x) => h('th', x))),
       d.rows.map((r, i) => h('tr', h('td', String(i + 1)), h('td', r.scene), h('td', r.name), h('td', fmt(r.start)), h('td', fmt(r.end)), h('td', r.length != null ? `${r.length}s` : '?'),
-        h('td', r.jobId ? h('code', r.jobId) : h('span.warn', '—')), h('td', r.version ? `v${r.version}` : '—'), h('td', r.lyricAt != null ? fmt(r.lyricAt) : '—'),
+        h('td', r.jobId ? [h('code', r.jobId), h('span.small.muted', ` ${r.provider === 'higgsfield' ? 'Higgsfield' : 'Kling'}`)] : h('span.warn', '—')), h('td', r.version ? `v${r.version}` : '—'), h('td', r.lyricAt != null ? fmt(r.lyricAt) : '—'),
         h('td', r.approved ? h('span.ok', 'approved') : h('span.warn', 'not approved')))))),
     h('details', h('summary', 'Preview the text that will be copied'), h('textarea.tall', { value: d.text, readonly: true })),
   ];
@@ -173,7 +173,7 @@ const statusLine = (job, what, queued) => {
   if (!job) return h('span.status', `No ${what} yet`);
   if (job.status === 'running') return h('span.status.running', '⏱ ', timer(job.at), ` · Generating ${what}${job.attempt ? ` v${job.attempt}` : ''}${job.detail ? ` (${job.detail})` : ''}…`);
   if (job.status === 'error' || job.status === 'interrupted') return h('span.status.error', job.error || job.status);
-  return h('span.status.done', `${what} v${job.attempt || 1} ready${job.model && /^kling/.test(job.model) ? ` · ${clipModelLabel(job.model)}` : ''}${job.took != null ? ` · took ${mmss(job.took)}` : ''}`);
+  return h('span.status.done', `${what} v${job.attempt || 1} ready${job.model && CLIP_MODEL_LABELS[job.model] ? ` · ${clipModelLabel(job.model)}` : ''}${job.took != null ? ` · took ${mmss(job.took)}` : ''}`);
 };
 const lintList = (items = []) => items.length ? h('ul.lint', items.map((l) => h(`li.${l.level}`, l.msg))) : h('div.small.ok', '✓ No problems found');
 // Step 11 warnings with an Ignore / Un-ignore button for ones the script means on purpose.
@@ -293,7 +293,7 @@ const VIEWS = {
     const pending = props.filter((x) => (x.changed || x.tooLong) && !x.applied && !x.dismissed);
     const apply = (list) => {
       const msg = `Apply ${list.length} timing suggestion${list.length > 1 ? 's' : ''}?\n\n${list.map((x) => x.summary).join('\n\n')}\n\n`
-        + `This updates the scene timecodes, SHOT windows and Duration lines in the image/video prompts, splits scenes longer than ${S.settings.clipModel === 'kling-video-v4_0' ? 30 : 15}s (the ${clipModelLabel(S.settings.clipModel)} clip limit), `
+        + `This updates the scene timecodes, SHOT windows and Duration lines in the image/video prompts, splits scenes longer than ${/v4_0|seedance/.test(S.settings.clipModel) ? 30 : 15}s (the ${clipModelLabel(S.settings.clipModel)} clip limit), `
         + `and saves the changes into the script .md (a backup copy is kept).`;
       if (confirm(msg)) call('timing:apply', list.map((x) => x.id)).then(refresh);
     };
@@ -528,8 +528,8 @@ const VIEWS = {
     const queuedN = p.scenes.filter((s) => s.clipQueued).length;
     const runningN = p.scenes.filter((s) => s.clip?.status === 'running').length;
     return [
-      ...header('12 · Generate clips', `${clipModelLabel(S.settings.clipModel)} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot && S.settings.clipModel !== 'kling-video-v4_0' ? ' with multi-shot camera' : ''}: the approved image is the first frame (scenes marked “Start image: … Scene 8A” continue from 8A), character elements are bound, SHOT beats drive the cuts.`),
-      h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) on Kling? This uses credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`),
+      ...header('12 · Generate clips', `${clipModelLabel(S.settings.clipModel)} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot && /^kling-video-v3/.test(S.settings.clipModel) ? ' with multi-shot camera' : ''}: the approved image is the first frame (scenes marked “Start image: … Scene 8A” continue from 8A), character elements are bound, SHOT beats drive the cuts.`),
+      h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) with ${clipModelLabel(S.settings.clipModel)}? This uses ${/seedance/.test(S.settings.clipModel) ? 'Higgsfield' : 'Kling'} credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`),
         (queuedN || runningN) ? h('span.small.muted', `${runningN} generating · ${queuedN} queued — Settings → Parallel jobs sets how many run at once; Kling “too many requests” answers are retried automatically.`) : null),
       h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,
         sceneTitle(s, qcPill(s.clip)),
@@ -651,7 +651,7 @@ const VIEWS = {
       h(asm.mode === 'render' ? 'button.primary' : 'button', { onclick: () => { asm.mode = 'render'; render(); } }, 'Option 1 · Render in the app'),
       h(asm.mode === 'meta' ? 'button.primary' : 'button', { onclick: async () => { asm.mode = 'meta'; asm.data = await call('final:metadata'); render(); } }, 'Option 2 · Metadata for Claude chat'));
     if (asm.mode === 'meta') return [
-      ...header('15 · Assemble final video — metadata for Claude', 'The approved clips in song order with their Kling generation IDs, scene start/end on the song, the song and the overlays. Copy it into a Claude chat that has the Kling and Higgsfield connectors, and ask it to assemble the video.'),
+      ...header('15 · Assemble final video — metadata for Claude', 'The approved clips in song order with their generation IDs (Kling or Higgsfield), scene start/end on the song, the song and the overlays. Copy it into a Claude chat that has the Kling and Higgsfield connectors, and ask it to assemble the video.'),
       tabs, metaView(asm.data),
     ];
     return [

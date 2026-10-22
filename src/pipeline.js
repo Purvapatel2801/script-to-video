@@ -746,6 +746,12 @@ export class Pipeline {
     return { url, jobId };
   }
 
+  // Start frame for a Higgsfield video model: the scene image's own Higgsfield job, a last-frame upload, or a fresh upload.
+  async higgsStartRef(asset) {
+    if (asset.provider === 'higgsfield' && asset.jobId) return asset.jobId;
+    return this.higgsRef(asset);
+  }
+
   // A Higgsfield medias value for an asset: its own job id, a cached media id, or a fresh upload.
   async higgsRef(asset) {
     if (asset.hfJobId) return asset.hfJobId;
@@ -851,9 +857,9 @@ export class Pipeline {
       if (s.startFrame?.fromClip !== src.clip.file || !fs.existsSync(s.startFrame.file)) {
         s.clip.detail = `taking the last frame of ${sceneLabel(src.number)}'s clip`;
         this.touch();
-        const { url } = await this.sandbox.lastFrame(await this.clipHfUrl(src));
+        const { url, mediaId } = await this.sandbox.lastFrame(await this.clipHfUrl(src));
         const file = await this.download(url, this.sub('images', `${fileTag(s)}_start_from_${fileTag(src)}_lastframe.png`));
-        s.startFrame = { file, fromClip: src.clip.file, provider: 'local', at: Date.now() };
+        s.startFrame = { file, fromClip: src.clip.file, provider: 'local', hfMediaId: mediaId, at: Date.now() };
       }
       return { asset: s.startFrame, label: `last frame of ${sceneLabel(src.number)}'s clip` };
     }
@@ -1018,7 +1024,8 @@ export class Pipeline {
 
   // ---------- 12. clips ----------
   clipDuration(s) {
-    return Math.min(modelInfo(this.getSettings().clipModel).maxDuration, Math.max(3, Math.ceil(s.duration || 5)));
+    const m = modelInfo(this.getSettings().clipModel);
+    return Math.min(m.maxDuration, Math.max(m.minDuration || 3, Math.ceil(s.duration || 5)));
   }
 
   async generateClip(id, { prompt, auto = true } = {}) {
@@ -1032,7 +1039,7 @@ export class Pipeline {
       const basePrompt = prompt || composeVideoPrompt(s, this.p.script.sharedNegative);
       const model = modelInfo(settings.clipModel);
       const elements = settings.bindKlingElements && model.elements ? (s.elements || []).slice(0, model.elements) : [];
-      s.clip = { status: 'running', provider: 'kling', model: settings.clipModel, at: Date.now(), attempt: n, duration: this.clipDuration(s) };
+      s.clip = { status: 'running', provider: model.provider, model: settings.clipModel, at: Date.now(), attempt: n, duration: this.clipDuration(s) };
       s.clipApproved = false;
       this.touch();
       try {
@@ -1052,6 +1059,29 @@ export class Pipeline {
         s.clip.startFrom = start.label;
         s.clip.detail = null;
         this.touch();
+        if (model.provider === 'higgsfield') {
+          // Higgsfield Seedance 2.5: the approved scene image is the start frame; the song stays the soundtrack.
+          const hres = await this.hub.call('higgsfield', 'generate_video', {
+            params: {
+              model: settings.clipModel, prompt: basePrompt, mode: 'omni_reference', duration: this.clipDuration(s),
+              resolution: settings.clipResolution, aspect_ratio: settings.clipAspect, generate_audio: !!settings.clipAudio, use_unlim: false,
+              medias: [{ value: await this.higgsStartRef(start.asset), role: model.input }],
+            },
+            context: `${sceneLabel(s.number)} clip for a scripted kids music video, animated from its approved keyframe.`,
+          });
+          if (hres?.recovery_tool || hres?.unlim_choice) throw new Error(`Higgsfield needs a decision: ${JSON.stringify(hres).slice(0, 300)}`);
+          const jobId = findHiggsJobId(hres);
+          this.need(jobId, `Higgsfield returned no job id: ${JSON.stringify(hres).slice(0, 200)}`);
+          s.clip.jobId = jobId;
+          this.touch();
+          const hurl = await gen.higgsWait(jobId, 'video', (pr) => { s.clip.detail = pr.detail; this.touch(); });
+          const hfile = await this.download(hurl, this.sub('clips', `${fileTag(s)}_v${n}.mp4`));
+          s.clip = { ...s.clip, status: 'done', took: Math.round((Date.now() - (s.clip.at || Date.now())) / 1000), url: hurl, file: hfile, hfUrl: hurl, prompt: basePrompt, at: Date.now() };
+          s.clipAttempts = [...(s.clipAttempts || []), { n, file: hfile, url: hurl, hfUrl: hurl, jobId, provider: 'higgsfield', prompt: basePrompt, at: Date.now() }];
+          this.log(`${sceneLabel(s.number)}: clip v${n} ready (${model.label})`);
+          if (auto && settings.autoQc && settings.autoClipQc) await this.#clipQcAndFix(s);
+          return;
+        }
         const res = await this.hub.call('kling', 'image_to_video', {
           model: settings.clipModel, arguments: args,
           inputs: [{ name: inputName, inputType: 'URL', url: await this.klingUrlFor(start.asset) }],
@@ -1197,7 +1227,7 @@ export class Pipeline {
   }
 
   // Option 2 of Step 15: everything needed to assemble the episode elsewhere (e.g. in a Claude chat) — the
-  // approved clips in song order with their Kling generation IDs, scene windows, song and overlays.
+  // approved clips in song order with their generation IDs (Kling or Higgsfield), scene windows, song and overlays.
   assemblyMetadata() {
     const p = this.p;
     const lyricAt = new Map((p.timing?.proposals || []).filter((x) => x.method === 'lyrics').map((x) => [String(x.number), x.new.start]));
@@ -1207,7 +1237,7 @@ export class Pipeline {
       return {
         order: i + 1, scene: String(s.number), name: s.name, start: r?.start ?? null, end: r?.end ?? null,
         length: r ? Math.round((r.end - r.start) * 100) / 100 : s.duration, approved: !!s.clipApproved,
-        jobId: s.clip?.jobId || a?.jobId || null, version: s.clip?.attempt || null, klingUrl: s.clip?.url || null,
+        jobId: s.clip?.jobId || a?.jobId || null, provider: s.clip?.provider || a?.provider || 'kling', model: s.clip?.model || null, version: s.clip?.attempt || null, klingUrl: s.clip?.url || null,
         hfUrl: s.clip?.hfUrl || a?.hfUrl || null, file: s.clip?.file || null, lyric: s.lyrics || '', lyricAt: lyricAt.get(String(s.number)) ?? null,
       };
     }).sort((x, y) => (x.start ?? 1e9) - (y.start ?? 1e9));
@@ -1222,7 +1252,7 @@ export class Pipeline {
       `Output: ${settings.finalWidth}x${settings.finalHeight}, 30 fps, MP4. Song mastered to ${settings.lufs} LUFS / ${settings.truePeak} dBTP. The song is the only audio.`,
       'Rules: place each clip on the song timeline at its Start, in this order, and cut it at its End (frame-accurate, no drift). Skip any still frames at the very start of a clip so motion lands on the lyric; if a clip is shorter than its window, hold its last frame. No transitions unless noted.',
       '',
-      '| # | Scene | Name | Start | End | Length (s) | Kling generation ID | Version | Lyric starts at | Kling video URL |',
+      '| # | Scene | Name | Start | End | Length (s) | Generation ID | Version | Lyric starts at | Video URL |',
       '|---|---|---|---|---|---|---|---|---|---|',
       ...rows.map((r, i) => `| ${i + 1} | ${r.scene} | ${r.name.replace(/\|/g, '/')} | ${t(r.start)} | ${t(r.end)} | ${r.length ?? '?'} | ${r.jobId || '—'} | ${r.version ? `v${r.version}` : '—'} | ${r.lyricAt != null ? t(r.lyricAt) : '—'} | ${r.klingUrl || '—'} |${r.approved ? '' : ' NOT APPROVED'}`),
       '',
@@ -1233,7 +1263,7 @@ export class Pipeline {
     const cuts = this.cutaways();
     if (cuts.length) {
       lines.push('', 'Edit-only segments (no new clip — cut from these scenes\' approved clips; a still = one frame held):',
-        '| Segment | Start | End | From | Kling generation ID of the source |', '|---|---|---|---|---|',
+        '| Segment | Start | End | From | Generation ID of the source |', '|---|---|---|---|---|',
         ...cuts.map((c) => { const r = rows.find((x) => x.scene === String(c.source)); return `| ${c.label} | ${t(c.start)} | ${t(c.end)} | ${sceneLabel(c.source)}${c.still ? ' (still)' : ''} | ${r?.jobId || '—'} |`; }));
     }
     const ids = ok.map((r) => `${sceneLabel(r.scene)}: ${r.jobId}`).join('\n');

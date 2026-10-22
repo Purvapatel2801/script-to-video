@@ -274,3 +274,25 @@ test('clip length limit follows the model (30 s on Kling 4.0, 15 s on 3.0)', asy
   setClipModel('kling-video-v3_0');
   assert.equal(planSplit({ start: 0, end: 22, duration: 22 }).length, 2);
 });
+
+test('clip model Higgsfield Seedance 2.5: generate_video with the scene image as start frame', async () => {
+  const { pl, calls } = setup({ clipModel: 'seedance_2_5', clipResolution: '720p', clipAspect: '16:9' });
+  const realCall = pl.hub.call.bind(pl.hub);
+  let n = 0;
+  pl.hub.call = async (server, tool, args) => (tool === 'generate_video' ? (calls.push({ tool, args }), { job_id: `00000000-0000-4000-9000-${String(++n).padStart(12, '0')}` }) : realCall(server, tool, args));
+  const a = pl.findScene('8A');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  const gen = pl.gen.bind(pl);
+  pl.gen = () => { const g = gen(); g.higgsWait = async (id, kind) => `https://hf/${id}.${kind === 'video' ? 'mp4' : 'png'}`; return g; };
+  await pl.generateClip(a.id);
+  const v = calls.find((c) => c.tool === 'generate_video').args.params;
+  assert.equal(v.model, 'seedance_2_5');
+  assert.equal(v.mode, 'omni_reference');
+  assert.equal(v.duration, 7);
+  assert.deepEqual(v.medias, [{ value: a.image.jobId, role: 'start_image' }], 'Higgsfield job of the approved image, no re-upload');
+  assert.equal(v.generate_audio, false);
+  assert.equal(a.clip.status, 'done');
+  assert.equal(a.clip.provider, 'higgsfield');
+  assert.ok(!calls.some((c) => c.tool === 'image_to_video'), 'Kling not used');
+});

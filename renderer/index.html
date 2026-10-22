@@ -59,9 +59,9 @@
         <div class="row"><button type="button" class="link" id="image-defaults">Reset to defaults (gpt_image_2_5 · sunburst · 16:9 · 2k · high)</button></div>
       </fieldset>
       <fieldset>
-        <legend>Video clips — Kling AI</legend>
-        <label>Clip model <select name="clipModel"><option value="kling-video-v4_0">Kling 4.0 — latest (clips up to 30 s)</option><option value="kling-video-v3_0">Kling 3.0 — current (up to 15 s, multi-shot)</option><option value="kling-video-v3_0_omni">Kling 3.0 Omni</option></select></label>
-        <div class="small muted">Kling 4.0: newest model, clips 3–30 s (scenes over 15 s need no split), no multi-shot/audio switch. If 4.0 results are worse, switch back to Kling 3.0 — each new clip uses the model chosen here; existing clips keep theirs.</div>
+        <legend>Video clips — Kling AI or Higgsfield</legend>
+        <label>Clip model <select name="clipModel"><option value="kling-video-v4_0">Kling 4.0 — latest (clips up to 30 s)</option><option value="kling-video-v3_0">Kling 3.0 — current (up to 15 s, multi-shot)</option><option value="kling-video-v3_0_omni">Kling 3.0 Omni</option><option value="seedance_2_5">Higgsfield Seedance 2.5 (4–30 s, uses Higgsfield credits)</option></select></label>
+        <div class="small muted">Kling 4.0: newest model, clips 3–30 s (scenes over 15 s need no split), no multi-shot/audio switch. Seedance 2.5 runs on Higgsfield instead of Kling (start frame = the approved image, 4–30 s). If results are worse, switch back to Kling 3.0 — each new clip uses the model chosen here; existing clips keep theirs.</div>
         <label>Aspect ratio <select name="clipAspect"><option value="16:9">16:9 (YouTube)</option><option value="9:16">9:16 (Shorts)</option><option value="1:1">1:1</option></select></label>
         <label>Clip resolution <select name="clipResolution"><option>720p</option><option>1080p</option></select></label>
         <label>“Start image: … Scene 8A” scenes start from <select name="continuationStart"><option value="sourceImage">Scene 8A's image (same image)</option><option value="lastFrame">Last frame of the previous clip</option></select></label>
