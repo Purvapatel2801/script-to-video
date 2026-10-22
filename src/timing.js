@@ -3,6 +3,7 @@
 // then re-times SHOT windows inside the video prompt to the new duration.
 
 import { formatTime, parseTime, sceneRange } from './parser.js';
+import { clipMax } from './clipModels.js';
 
 const norm = (w) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
 const tokens = (s) => s.split(/\s+/).map(norm).filter(Boolean);
@@ -113,7 +114,7 @@ export function retimeVideoPrompt(prompt, oldRange, newRange) {
 
 // "Duration: 9s (final cut 8.7s; …)" → new generate length + final cut.
 export function retimeDurationLine(text, duration) {
-  const gen = Math.min(15, Math.max(3, Math.ceil(duration - 0.05)));
+  const gen = Math.min(clipMax(), Math.max(3, Math.ceil(duration - 0.05)));
   return text.replace(/(Duration\s*:\s*)(\d+(?:\.\d+)?)(\s*s)/gi, `$1${gen}$3`)
     .replace(/(final cut\s*)(\d+(?:\.\d+)?)(\s*s)/gi, `$1${fmtRel(duration)}$3`);
 }

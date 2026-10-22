@@ -246,3 +246,31 @@ test('Step 15 option 2: metadata lists approved clips in song order with Kling g
   pl.useClipAttempt(a.id, 1);
   assert.ok(a.clip.jobId, 'ID kept when switching versions');
 });
+
+test('clip model setting: Kling 4.0 gets only its own options; Kling 3.0 unchanged', async () => {
+  const { pl, calls } = setup({ clipModel: 'kling-video-v4_0', multiShot: true, clipResolution: '720p' });
+  const a = pl.findScene('8A');
+  await pl.generateImage(a.id);
+  pl.approveImage(a.id);
+  await pl.generateClip(a.id);
+  let c = calls.filter((x) => x.tool === 'image_to_video').pop().args;
+  assert.equal(c.model, 'kling-video-v4_0');
+  assert.deepEqual(c.arguments.map((x) => x.name), ['prompt', 'duration', 'resolution']);
+  assert.equal(c.inputs[0].name, 'first_image');
+  assert.equal(a.clip.model, 'kling-video-v4_0');
+  pl.getSettings = () => ({ autoQc: false, clipModel: 'kling-video-v3_0', multiShot: true, clipResolution: '720p' });
+  await pl.generateClip(a.id);
+  c = calls.filter((x) => x.tool === 'image_to_video').pop().args;
+  assert.equal(c.model, 'kling-video-v3_0');
+  assert.deepEqual(c.arguments.map((x) => x.name), ['prompt', 'duration', 'resolution', 'prefer_multi_shots', 'enable_audio']);
+});
+
+test('clip length limit follows the model (30 s on Kling 4.0, 15 s on 3.0)', async () => {
+  const { setClipModel, clipMax } = await import('../src/clipModels.js');
+  const { planSplit } = await import('../src/scriptEdit.js');
+  setClipModel('kling-video-v4_0');
+  assert.equal(clipMax(), 30);
+  assert.equal(planSplit({ start: 0, end: 22, duration: 22 }).length, 1);
+  setClipModel('kling-video-v3_0');
+  assert.equal(planSplit({ start: 0, end: 22, duration: 22 }).length, 2);
+});

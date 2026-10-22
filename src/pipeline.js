@@ -8,7 +8,8 @@ import {
   composeVideoPrompt, fileTag, sceneRange, formatTime,
 } from './parser.js';
 import { proposeTimings } from './timing.js';
-import { retimeScene, splitScene, describeSuggestion, MAX_CLIP } from './scriptEdit.js';
+import { retimeScene, splitScene, describeSuggestion } from './scriptEdit.js';
+import { modelInfo, setClipModel, clipMax } from './clipModels.js';
 import { matchElement, normalizeElement, ELEMENT_PLACEHOLDER_MODELS } from './elements.js';
 import { Generator, findId, findUrls, findHiggsJobId } from './providers.js';
 import { Sandbox } from './sandbox.js';
@@ -332,6 +333,7 @@ export class Pipeline {
   // ---------- 4. verify timings ----------
   async verifyTiming() {
     this.need(this.p?.song?.url, 'Upload the song first.');
+    setClipModel(this.getSettings().clipModel); // longest clip / split size follows the chosen Kling model
     return this.task('timing', 'Verifying song timings', async () => {
       this.p.timing = { status: 'running', step: 'transcribing in Higgsfield sandbox' };
       this.touch();
@@ -341,7 +343,7 @@ export class Pipeline {
       this.p.song.words = transcript.words.length;
       const proposals = proposeTimings(this.p.draftScenes, transcript);
       for (const prop of proposals) {
-        prop.tooLong = prop.new.duration > MAX_CLIP + 0.05;
+        prop.tooLong = prop.new.duration > clipMax() + 0.05;
         prop.summary = describeSuggestion(prop, this.p.draftScenes.find((d) => d.id === prop.id));
       }
       const scriptEnd = Math.max(0, ...proposals.map((x) => x.old?.end || 0));
@@ -358,6 +360,7 @@ export class Pipeline {
   // image/video prompts everywhere in the app come from the updated file.
   applyTimings(ids) {
     this.need(this.p?.timing?.proposals, 'Run the timing verification first.');
+    setClipModel(this.getSettings().clipModel);
     const file = this.p.script.file;
     let md = fs.readFileSync(file, 'utf8');
     const backup = file.replace(/\.(md|markdown|txt)$/i, '') + '.before-timing.md';
@@ -369,7 +372,7 @@ export class Pipeline {
       if (!set.has(prop.id) || prop.applied) continue;
       try {
         if (prop.changed) md = retimeScene(md, prop.number, prop.old, prop.new);
-        if (prop.new.duration > MAX_CLIP + 0.05) {
+        if (prop.new.duration > clipMax() + 0.05) {
           const r = splitScene(md, prop.number, prop.new);
           md = r.md;
           prop.splitInto = r.parts.map((x) => x.number);
@@ -981,6 +984,8 @@ export class Pipeline {
   // ---------- 11. scan video prompts ----------
   scanVideoPrompts() {
     const settings = this.getSettings();
+    const model = modelInfo(settings.clipModel);
+    setClipModel(settings.clipModel);
     let prevCam = '';
     for (const s of this.p.scenes) {
       const t = stripEditing(s.videoPrompt || ''); // "Editing:" notes are not sent to Kling
@@ -994,7 +999,7 @@ export class Pipeline {
       prevCam = cam;
       const d = s.duration || 0;
       if (!d) L.push({ level: 'warn', msg: 'No duration — clip will default to 5s.' });
-      if (d > 15) L.push({ level: 'error', msg: `${d}s is longer than Kling's 15s limit — split this scene.` });
+      if (d > model.maxDuration) L.push({ level: 'error', msg: `${d}s is longer than ${model.label}'s ${model.maxDuration}s limit — split this scene.` });
       if (d && d < 3) L.push({ level: 'warn', msg: `${d}s is under the 3s minimum — the clip will be trimmed in the edit.` });
       for (const m of t.matchAll(/\((\d+(?:\.\d+)?)\s*[–—-]\s*(\d+(?:\.\d+)?)\s*s?\)/g)) {
         if (d && parseFloat(m[2]) > d + 0.5) { L.push({ level: 'warn', msg: `SHOT window (${m[1]}–${m[2]}s) runs past the ${d}s clip.` }); break; }
@@ -1003,7 +1008,7 @@ export class Pipeline {
       for (const m of mouthWords(t)) L.push({ level: 'warn', id: `mouth:${m.word.toLowerCase()}`, msg: `"${m.word}" needs mouth movement (Kling animates the mouth, which breaks "No lip sync"). In: “${m.sentence}”. Try: ${m.suggestion}` });
       const missingEl = !settings.bindKlingElements ? [] : (s.characters || []).map((cid) => this.p.characters.find((c) => c.id === cid)).filter((c) => c && !c.elementId);
       if (missingEl.length) L.push({ level: 'warn', msg: `No Kling element for: ${missingEl.map((c) => c.name).join(', ')}.` });
-      if ((s.elements || []).length > 3 && /v3_0$/.test(settings.clipModel)) L.push({ level: 'info', msg: `Only the first 3 elements bind on ${settings.clipModel}.` });
+      if (settings.bindKlingElements && (s.elements || []).length > model.elements) L.push({ level: 'info', msg: model.elements ? `Only the first ${model.elements} elements bind on ${model.label}.` : `${model.label} does not bind Kling elements — characters come from the start image.` });
       for (const l of L) l.ignored = !!l.id && (s.lintIgnore || []).includes(l.id);
       s.lint = { ...s.lint, video: L };
     }
@@ -1013,7 +1018,7 @@ export class Pipeline {
 
   // ---------- 12. clips ----------
   clipDuration(s) {
-    return Math.min(15, Math.max(3, Math.ceil(s.duration || 5)));
+    return Math.min(modelInfo(this.getSettings().clipModel).maxDuration, Math.max(3, Math.ceil(s.duration || 5)));
   }
 
   async generateClip(id, { prompt, auto = true } = {}) {
@@ -1025,8 +1030,8 @@ export class Pipeline {
       const gen = this.gen();
       const n = (s.clipAttempts?.length || 0) + 1;
       const basePrompt = prompt || composeVideoPrompt(s, this.p.script.sharedNegative);
-      const max = /v3_0$/.test(settings.clipModel) ? 3 : 7;
-      const elements = settings.bindKlingElements ? (s.elements || []).slice(0, max) : [];
+      const model = modelInfo(settings.clipModel);
+      const elements = settings.bindKlingElements && model.elements ? (s.elements || []).slice(0, model.elements) : [];
       s.clip = { status: 'running', provider: 'kling', model: settings.clipModel, at: Date.now(), attempt: n, duration: this.clipDuration(s) };
       s.clipApproved = false;
       this.touch();
@@ -1035,13 +1040,14 @@ export class Pipeline {
           { name: 'prompt', value: this.withElementRefs(basePrompt, elements) },
           { name: 'duration', value: String(this.clipDuration(s)) },
           { name: 'resolution', value: settings.clipResolution },
-          // kling-video-v3_0 follows the first frame's shape (scene images are 16:9); omni takes an explicit ratio.
-          ...(/omni/.test(settings.clipModel) ? [{ name: 'aspect_ratio', value: settings.clipAspect }] : []),
-          { name: 'prefer_multi_shots', value: String(!!settings.multiShot) },
-          { name: 'enable_audio', value: String(!!settings.clipAudio) },
+          // Kling 3.0 / 4.0 follow the first frame's shape (scene images are 16:9); omni takes an explicit ratio.
+          ...(model.aspect ? [{ name: 'aspect_ratio', value: settings.clipAspect }] : []),
+          // Only the options the chosen model has (Kling 4.0 has no multi-shot or audio switch).
+          ...(model.multiShot ? [{ name: 'prefer_multi_shots', value: String(!!settings.multiShot) }] : []),
+          ...(model.audio ? [{ name: 'enable_audio', value: String(!!settings.clipAudio) }] : []),
         ];
         if (elements.length) args.push({ name: 'elements', value: JSON.stringify(elements.map((e) => ({ id: e.id, bindName: e.name }))) });
-        const inputName = /omni/.test(settings.clipModel) ? 'image_1' : 'first_image';
+        const inputName = model.input;
         const start = await this.startFrameFor(s);
         s.clip.startFrom = start.label;
         s.clip.detail = null;

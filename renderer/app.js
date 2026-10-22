@@ -32,6 +32,8 @@ const P = () => S.project;
 const sceneLabel = (n) => (/^\d/.test(String(n ?? '')) ? `Scene ${n}` : String(n ?? '?')); // "Scene 8A", "Intro A"
 
 const claudeQc = () => S.settings.qcMode === 'claude';
+const CLIP_MODEL_LABELS = { 'kling-video-v4_0': 'Kling 4.0', 'kling-video-v3_0': 'Kling 3.0', 'kling-video-v3_0_omni': 'Kling 3.0 Omni' };
+const clipModelLabel = (m) => CLIP_MODEL_LABELS[m] || m || 'Kling';
 const fmt = (sec) => (sec == null ? '—' : `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`);
 const busy = (key) => !!P()?.busy?.[key];
 
@@ -171,7 +173,7 @@ const statusLine = (job, what, queued) => {
   if (!job) return h('span.status', `No ${what} yet`);
   if (job.status === 'running') return h('span.status.running', '⏱ ', timer(job.at), ` · Generating ${what}${job.attempt ? ` v${job.attempt}` : ''}${job.detail ? ` (${job.detail})` : ''}…`);
   if (job.status === 'error' || job.status === 'interrupted') return h('span.status.error', job.error || job.status);
-  return h('span.status.done', `${what} v${job.attempt || 1} ready${job.took != null ? ` · took ${mmss(job.took)}` : ''}`);
+  return h('span.status.done', `${what} v${job.attempt || 1} ready${job.model && /^kling/.test(job.model) ? ` · ${clipModelLabel(job.model)}` : ''}${job.took != null ? ` · took ${mmss(job.took)}` : ''}`);
 };
 const lintList = (items = []) => items.length ? h('ul.lint', items.map((l) => h(`li.${l.level}`, l.msg))) : h('div.small.ok', '✓ No problems found');
 // Step 11 warnings with an Ignore / Un-ignore button for ones the script means on purpose.
@@ -291,7 +293,7 @@ const VIEWS = {
     const pending = props.filter((x) => (x.changed || x.tooLong) && !x.applied && !x.dismissed);
     const apply = (list) => {
       const msg = `Apply ${list.length} timing suggestion${list.length > 1 ? 's' : ''}?\n\n${list.map((x) => x.summary).join('\n\n')}\n\n`
-        + `This updates the scene timecodes, SHOT windows and Duration lines in the image/video prompts, splits scenes longer than 15s, `
+        + `This updates the scene timecodes, SHOT windows and Duration lines in the image/video prompts, splits scenes longer than ${S.settings.clipModel === 'kling-video-v4_0' ? 30 : 15}s (the ${clipModelLabel(S.settings.clipModel)} clip limit), `
         + `and saves the changes into the script .md (a backup copy is kept).`;
       if (confirm(msg)) call('timing:apply', list.map((x) => x.id)).then(refresh);
     };
@@ -509,7 +511,7 @@ const VIEWS = {
     const p = P();
     if (needScenes()) return needScenes();
     return [
-      ...header('11 · Scan video prompts', 'Checks each Video Prompt scene by scene: Subject line, SHOT beats for the multi-shot camera, camera variety between consecutive scenes, 3–15s duration, SHOT windows inside the clip, no lip sync, and element bindings.'),
+      ...header('11 · Scan video prompts', 'Checks each Video Prompt scene by scene: Subject line, SHOT beats for the multi-shot camera, camera variety between consecutive scenes, 3–15s duration (3–30 s on Kling 4.0), SHOT windows inside the clip, no lip sync, and element bindings.'),
       h('div.toolbar', h('button.primary', { onclick: () => call('scan:videos') }, p.videoScanAt ? 'Re-scan' : 'Scan video prompts')),
       h('div.grid', p.scenes.map((s) => h(`div.card${s.lint?.video?.some((l) => l.level === 'error') ? '.failed' : ''}`,
         sceneTitle(s),
@@ -526,7 +528,7 @@ const VIEWS = {
     const queuedN = p.scenes.filter((s) => s.clipQueued).length;
     const runningN = p.scenes.filter((s) => s.clip?.status === 'running').length;
     return [
-      ...header('12 · Generate clips', `Kling ${S.settings.clipModel} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot ? ' with multi-shot camera' : ''}: the approved image is the first frame (scenes marked “Start image: … Scene 8A” continue from 8A), character elements are bound, SHOT beats drive the cuts.`),
+      ...header('12 · Generate clips', `${clipModelLabel(S.settings.clipModel)} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot && S.settings.clipModel !== 'kling-video-v4_0' ? ' with multi-shot camera' : ''}: the approved image is the first frame (scenes marked “Start image: … Scene 8A” continue from 8A), character elements are bound, SHOT beats drive the cuts.`),
       h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) on Kling? This uses credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`),
         (queuedN || runningN) ? h('span.small.muted', `${runningN} generating · ${queuedN} queued — Settings → Parallel jobs sets how many run at once; Kling “too many requests” answers are retried automatically.`) : null),
       h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,

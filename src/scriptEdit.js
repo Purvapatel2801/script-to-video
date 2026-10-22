@@ -4,10 +4,11 @@
 
 import { parseTime, SCENE_TOKEN, sceneNumberOf } from './parser.js';
 import { SHOT_WINDOW, fmtRel, retimeDurationLine, retimeVideoPrompt } from './timing.js';
+import { clipMax } from './clipModels.js';
 
 const sceneLabel = (n) => (/^\d/.test(String(n ?? '')) ? `Scene ${n}` : String(n ?? '?')); // "Scene 8A", "Intro A"
 
-export const MAX_CLIP = 15; // Kling kling-video-v3_0 clip limit (seconds)
+export const MAX_CLIP = 15; // Kling 3.0 clip limit (seconds); the chosen model's limit is clipMax()
 
 // (prefix)("Scene 8A" | "Intro A" …)(rest of the heading)
 const SCENE_HEAD = new RegExp(`^(#{1,6}\\s*(?:\\*\\*)?\\s*)(${SCENE_TOKEN})\\b(.*)$`, 'i');
@@ -21,7 +22,7 @@ function fmtLike(sample, sec) {
   return `${m}:${String(Math.round(rest)).padStart(2, '0')}`;
 }
 
-const genLen = (d) => Math.min(MAX_CLIP, Math.max(3, Math.ceil(d - 0.05)));
+const genLen = (d) => Math.min(clipMax(), Math.max(3, Math.ceil(d - 0.05)));
 
 // Line range [start, end) of the scene section with this number.
 export function findSceneSection(lines, number) {
@@ -113,9 +114,10 @@ export function retimeScene(md, number, oldRange, newRange) {
   return lines.join('\n');
 }
 
-// Picks split points: as few parts as needed (each ≤ MAX_CLIP), snapped to SHOT boundaries when close.
+// Picks split points: as few parts as needed (each ≤ the model's clip limit), snapped to SHOT boundaries when close.
 export function planSplit(range, shotStarts = []) {
-  const n = Math.ceil((range.duration - 0.05) / MAX_CLIP);
+  const MAX = clipMax();
+  const n = Math.ceil((range.duration - 0.05) / MAX);
   if (n <= 1) return [range];
   const cuts = [];
   for (let k = 1; k < n; k++) {
@@ -124,8 +126,8 @@ export function planSplit(range, shotStarts = []) {
       .sort((a, b) => Math.abs(a - ideal) - Math.abs(b - ideal))[0];
     let cut = snap != null && Math.abs(snap - ideal) <= range.duration / (2 * n) ? snap : ideal;
     const prev = cuts.length ? cuts[cuts.length - 1] : 0;
-    cut = Math.max(cut, prev + 3, range.duration - MAX_CLIP * (n - k));
-    cut = Math.min(cut, prev + MAX_CLIP);
+    cut = Math.max(cut, prev + 3, range.duration - MAX * (n - k));
+    cut = Math.min(cut, prev + MAX);
     cuts.push(Math.round(cut * 10) / 10);
   }
   const bounds = [0, ...cuts, range.duration];
@@ -206,9 +208,9 @@ export function describeSuggestion(prop, scene) {
   if (prop.changed) out.push(`${sceneLabel(prop.number)}: ${prop.old ? `${fmt(prop.old.start)}–${fmt(prop.old.end)}` : 'no time'} → ${fmt(prop.new.start)}–${fmt(prop.new.end)} (${fmtRel(prop.new.duration)}s)`);
   const shots = shotStarts(scene?.videoPrompt || '').length;
   if (prop.changed && shots) out.push(`  re-time ${shots} SHOT window(s) and the Duration line`);
-  if (prop.new.duration > MAX_CLIP + 0.05) {
+  if (prop.new.duration > clipMax() + 0.05) {
     const parts = planSplit(prop.new, shotStarts(scene?.videoPrompt || ''));
-    out.push(`  split into ${parts.length} scenes (Kling max ${MAX_CLIP}s): ${parts.map((p, i) => `${String(prop.number).replace(/[a-z]$/i, '')}${'abcdefgh'[i]} ${fmt(p.start)}–${fmt(p.end)}`).join(', ')}`);
+    out.push(`  split into ${parts.length} scenes (Kling max ${clipMax()}s): ${parts.map((p, i) => `${String(prop.number).replace(/[a-z]$/i, '')}${'abcdefgh'[i]} ${fmt(p.start)}–${fmt(p.end)}`).join(', ')}`);
     out.push('  SHOT beats are divided between the parts; later parts start from the last frame of the previous part (no new image)');
   }
   return out.join('\n');
