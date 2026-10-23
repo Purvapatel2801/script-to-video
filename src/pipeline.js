@@ -1036,8 +1036,13 @@ export class Pipeline {
       this.bindElements();
       const gen = this.gen();
       const n = (s.clipAttempts?.length || 0) + 1;
-      const basePrompt = prompt || composeVideoPrompt(s, this.p.script.sharedNegative);
       const model = modelInfo(settings.clipModel);
+      // Same settings for every model: where a model has no multi-shot switch (Kling 4.0, Seedance 2.5) the
+      // choice goes into the prompt, so the SHOT beats are cut as separate shots (or kept as one shot).
+      const shotNote = model.multiShot ? '' : settings.multiShot
+        ? '\nMulti-shot: cut between the SHOT beats above as separate camera shots, in order, matching their timings.'
+        : '\nSingle continuous shot: no cuts; follow the SHOT beats as one smooth camera move.';
+      const basePrompt = prompt || `${composeVideoPrompt(s, this.p.script.sharedNegative)}${/SHOT\s*\d/i.test(s.videoPrompt || '') ? shotNote : ''}`;
       const elements = settings.bindKlingElements && model.elements ? (s.elements || []).slice(0, model.elements) : [];
       s.clip = { status: 'running', provider: model.provider, model: settings.clipModel, at: Date.now(), attempt: n, duration: this.clipDuration(s) };
       s.clipApproved = false;

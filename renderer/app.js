@@ -101,30 +101,8 @@ const needProject = () => (!P() ? [h('div.empty', 'Create or open an episode fol
 const needScenes = () => needProject() || (!P().scenesLoadedAt ? [h('div.empty', 'Load the scenes first (step 5).')] : null);
 // The panel is rebuilt whenever the project changes (e.g. every progress tick of another clip). Re-using the same
 // <video>/<img> element for the same file keeps playback position and avoids reloading/flicker.
-// Clip-model switches in Settings: Kling 4.0 and Seedance 2.5 have no multi-shot option, so it shows off (and
-// greyed); clip audio is off by default for every model (Kling 4.0 has no audio switch — its clips play muted
-// in the app and the song replaces their sound in the final video). Kling 3.0's own choice is kept.
-const CLIP_CAPS = { 'kling-video-v3_0': { multiShot: true, audio: true }, 'kling-video-v3_0_omni': { multiShot: true, audio: true },
-  'kling-video-v4_0': { multiShot: false, audio: false }, seedance_2_5: { multiShot: false, audio: true } };
-function syncClipModelOptions(fromSaved = false) {
-  const f = $('#settings form').elements;
-  const caps = CLIP_CAPS[f.clipModel.value] || CLIP_CAPS['kling-video-v3_0'];
-  for (const [k, ok] of [['multiShot', caps.multiShot], ['clipAudio', caps.audio]]) {
-    const box = f[k];
-    if (fromSaved || box.dataset.saved == null) box.dataset.saved = box.checked ? '1' : '';
-    box.disabled = !ok;
-    box.checked = ok ? box.dataset.saved === '1' : false;
-    box.parentElement.classList.toggle('muted', !ok);
-    box.parentElement.title = ok ? '' : `Not available on ${clipModelLabel(f.clipModel.value)} — off`;
-  }
-}
-document.addEventListener('change', (e) => {
-  const f = $('#settings form')?.elements;
-  if (!f) return;
-  if (e.target === f.clipModel) syncClipModelOptions();
-  else if ((e.target === f.multiShot || e.target === f.clipAudio) && !e.target.disabled) e.target.dataset.saved = e.target.checked ? '1' : '';
-});
-
+// Clip-model switches (multi-shot, clip audio) are one shared setting for Kling 3.0, Kling 4.0 and Seedance 2.5;
+// models without an API switch get the multi-shot choice through the prompt (see pipeline.js).
 // Step 15 options: render here, or export the metadata for assembling in a Claude chat.
 const asm = { mode: 'render', data: null };
 const copyText = async (text, what) => {
@@ -552,7 +530,7 @@ const VIEWS = {
     const queuedN = p.scenes.filter((s) => s.clipQueued).length;
     const runningN = p.scenes.filter((s) => s.clip?.status === 'running').length;
     return [
-      ...header('12 · Generate clips', `${clipModelLabel(S.settings.clipModel)} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot && /^kling-video-v3/.test(S.settings.clipModel) ? ' with multi-shot camera' : ''}: the approved image is the first frame (scenes marked “Start image: … Scene 8A” continue from 8A), character elements are bound, SHOT beats drive the cuts.`),
+      ...header('12 · Generate clips', `${clipModelLabel(S.settings.clipModel)} at ${S.settings.clipAspect} ${S.settings.clipResolution}${S.settings.multiShot ? ' with multi-shot camera' : ''}: the approved image is the first frame (scenes marked “Start image: … Scene 8A” continue from 8A), character elements are bound, SHOT beats drive the cuts.`),
       h('div.toolbar', h('button.primary', { disabled: !ready.length, onclick: () => confirm(`Generate ${ready.length} clip(s) with ${clipModelLabel(S.settings.clipModel)}? This uses ${/seedance/.test(S.settings.clipModel) ? 'Higgsfield' : 'Kling'} credits.`) && call('clips:generate', ready.map((s) => s.id)) }, `Generate all approved (${ready.length})`),
         (queuedN || runningN) ? h('span.small.muted', `${runningN} generating · ${queuedN} queued — Settings → Parallel jobs sets how many run at once; Kling “too many requests” answers are retried automatically.`) : null),
       h('div.grid', p.scenes.map((s) => h(`div.card${s.clipApproved ? '.approved' : ''}`,
@@ -749,7 +727,6 @@ $('#btn-settings').addEventListener('click', async () => {
   const f = form.elements;
   for (const k of ['qcMode', 'continuationStart', 'imageModel', 'imageVariant', 'imageAspect', 'imageResolution', 'imageQuality', 'qcModel', 'qcEffort', 'qcMaxRetries', 'clipModel', 'clipAspect', 'clipResolution', 'batchConcurrency', 'whisperModel', 'lufs', 'truePeak']) f[k].value = s[k];
   for (const k of ['autoQc', 'trimClipLeadIn', 'autoClipQc', 'autoRegenClips', 'multiShot', 'clipAudio', 'bindKlingElements']) f[k].checked = !!s[k];
-  syncClipModelOptions(true);
   f.finalRes.value = `${s.finalWidth}x${s.finalHeight}`;
   f.apiKey.value = '';
   f.apiKey.placeholder = S.hasApiKey ? '•••••••• saved (type to replace)' : 'sk-ant-…';
@@ -782,7 +759,7 @@ $('#settings').addEventListener('close', async () => {
     imageModel: f.imageModel.value, imageVariant: f.imageVariant.value, imageAspect: f.imageAspect.value,
     imageResolution: f.imageResolution.value, imageQuality: f.imageQuality.value,
     clipModel: f.clipModel.value,
-    clipResolution: f.clipResolution.value, clipAspect: f.clipAspect.value, continuationStart: f.continuationStart.value, multiShot: f.multiShot.disabled ? f.multiShot.dataset.saved === '1' : f.multiShot.checked, clipAudio: f.clipAudio.disabled ? f.clipAudio.dataset.saved === '1' : f.clipAudio.checked, bindKlingElements: f.bindKlingElements.checked,
+    clipResolution: f.clipResolution.value, clipAspect: f.clipAspect.value, continuationStart: f.continuationStart.value, multiShot: f.multiShot.checked, clipAudio: f.clipAudio.checked, bindKlingElements: f.bindKlingElements.checked,
     batchConcurrency: Number(f.batchConcurrency.value) || 2, whisperModel: f.whisperModel.value,
     finalWidth: fw, finalHeight: fh, lufs: Number(f.lufs.value), truePeak: Number(f.truePeak.value),
   });

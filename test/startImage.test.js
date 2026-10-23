@@ -256,6 +256,7 @@ test('clip model setting: Kling 4.0 gets only its own options; Kling 3.0 unchang
   let c = calls.filter((x) => x.tool === 'image_to_video').pop().args;
   assert.equal(c.model, 'kling-video-v4_0');
   assert.deepEqual(c.arguments.map((x) => x.name), ['prompt', 'duration', 'resolution']);
+  assert.match(c.arguments[0].value, /Multi-shot: cut between the SHOT beats/, 'multi-shot setting carried in the prompt');
   assert.equal(c.inputs[0].name, 'first_image');
   assert.equal(a.clip.model, 'kling-video-v4_0');
   pl.getSettings = () => ({ autoQc: false, clipModel: 'kling-video-v3_0', multiShot: true, clipResolution: '720p' });
