@@ -43,6 +43,7 @@ export const IMAGE_DEFAULTS = Object.freeze({ imageModel: 'gpt_image_2_5', image
 export function imageParams(s) {
   const p = { model: s.imageModel, aspect_ratio: s.imageAspect };
   if (s.imageModel === 'gpt_image_2_5') Object.assign(p, { variant: s.imageVariant, resolution: s.imageResolution, quality: s.imageQuality });
+  else if (s.imageModel === 'nano_banana_pro') p.resolution = s.imageResolution; // 1k / 2k / 4k; no variant or quality option
   else if (s.imageModel === 'seedream_v5_pro') p.resolution = s.imageResolution === '4k' ? '2k' : s.imageResolution; // tops out at 2k
   else if (s.imageModel === 'seedream_v4_5') p.quality = s.imageQuality === 'high' || s.imageQuality === 'max' || s.imageQuality === 'xhigh' ? 'high' : 'basic';
   return p;

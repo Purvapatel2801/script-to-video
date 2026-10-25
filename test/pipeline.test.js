@@ -261,3 +261,10 @@ test('defaults: Higgsfield gpt_image_2_5 sunburst images with sheet references; 
   assert.equal(s2.image.provider, 'higgsfield');
   assert.equal(s2.image.model, 'Higgsfield · gpt_image_2_5 · sunburst · 16:9 · 2k');
 });
+
+test('image model Nano Banana Pro: model, aspect and resolution only', async () => {
+  const { imageParams, imageLabel } = await import('../src/pipeline.js');
+  assert.deepEqual(imageParams({ imageModel: 'nano_banana_pro', imageAspect: '16:9', imageResolution: '2k', imageVariant: 'sunburst', imageQuality: 'high' }),
+    { model: 'nano_banana_pro', aspect_ratio: '16:9', resolution: '2k' });
+  assert.equal(imageLabel({ imageModel: 'nano_banana_pro', imageAspect: '16:9', imageResolution: '2k' }), 'Higgsfield · nano_banana_pro · 16:9 · 2k');
+});

@@ -740,7 +740,7 @@ function syncImageFields() {
   const f = form.elements;
   f.imageVariant.disabled = f.imageModel.value !== 'gpt_image_2_5';
   f.imageResolution.disabled = f.imageModel.value === 'seedream_v4_5';
-  f.imageQuality.disabled = f.imageModel.value === 'seedream_v5_pro';
+  f.imageQuality.disabled = f.imageModel.value === 'seedream_v5_pro' || f.imageModel.value === 'nano_banana_pro';
 }
 form.elements.imageModel.addEventListener('change', syncImageFields);
 $('#image-defaults').addEventListener('click', () => {
