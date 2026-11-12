@@ -25,9 +25,10 @@ function shortsNav() {
   return [
     h('div.sh-nav-title', 'Shorts Studio'),
     h('div.small.muted', '9:16 Shorts from your finished videos — separate from Script → Video.'),
-    h('div.row', name, h('button.primary', { onclick: async () => { await call('shorts:create', name.value.trim() || `Short ${new Date().toLocaleDateString()}`); shortsRefresh(); } }, '+ New')),
+    h('div.row', name, h('button.primary', { onclick: async () => { await call('shorts:create', name.value.trim() || `Short ${new Date().toLocaleDateString()}`); shortsRefresh(); } }, '+ From video'),
+      h('button', { title: 'Generate the Short from a .md script (characters, images and 9:16 clips), like Script → Video', onclick: async () => { await call('shorts:create:script', name.value.trim() || `Short ${new Date().toLocaleDateString()}`); shortsRefresh(); } }, '+ From .md')),
     ...(s?.list || []).map((x) => h(`button.step${s.short?.dir === x.dir ? '.active' : ''}`, { onclick: async () => { await call('shorts:open', x.dir); shortsRefresh(); } },
-      h('span', x.name), x.status ? h('span.small.ok', ` · ${x.status}`) : null)),
+      h('span', x.name), x.kind === 'script' ? h('span.small.muted', ' · .md') : null, x.status ? h('span.small.ok', ` · ${x.status}`) : null)),
     h('div.small.muted', { class: 'mt' }, `Folder: ${s?.root || ''}`),
   ];
 }
@@ -43,6 +44,7 @@ function shortsView() {
   const head = [h('div.panel-head', h('h2', 'Shorts Studio — 9:16 Shorts'), h('button', { onclick: openShortsSettings }, 'Shorts settings')),
     h('p.muted', 'Pick a finished long video, let the app find its best moments, reframe to 1080×1920 with captions, preview, then publish to YouTube, Instagram and Facebook — one button each.')];
   if (!sh) return [...head, h('div.box', 'Create a new Short on the left (or open one).')];
+  if (sh.kind === 'script') return scriptShortView(s, sh);
   const src = sh.source; const an = sh.analysis; const r = sh.render; const m = sh.meta;
   const acc = s.accounts;
   return [
@@ -94,8 +96,93 @@ function shortsView() {
         onchange: (e) => call('shorts:style', { captionLines: e.target.value.split('\n').map((l) => l.match(/^\s*([\d.]+)\s*[–-]\s*([\d.]+)\s*\|\s*(.+)$/)).filter(Boolean).map((x) => ({ start: +x[1], end: +x[2], text: x[3].trim() })) }).then(shortsRefresh) }) : null,
       h('div.toolbar', h('button.primary', { disabled: shBusy('render'), onclick: () => call('shorts:render') }, r?.status === 'done' ? 'Re-render' : 'Render the Short'), shStatus(r, 'rendering 1080×1920 in the Higgsfield sandbox')),
     ]),
+    ...shortsTail(sh, s, r, m, 4),
+  ];
+}
+
+// ---------------- A Short generated from a .md script ----------------
+const ep = (m, ...a) => call('shorts:ep', m, ...a).then(shortsRefresh);
+function scriptShortView(s, sh) {
+  const e = s.episode; const r = sh.render; const m = sh.meta; const st = s.settings;
+  const scenes = e?.scenes || []; const chars = e?.characters || [];
+  const own = scenes.filter((x) => !x.startImage);
+  const imagesMissing = own.filter((x) => x.image?.status !== 'done' && x.image?.status !== 'running' && !x.imageQueued);
+  const imagesToApprove = own.filter((x) => x.image?.status === 'done' && !x.imageApproved);
+  const clipsReady = scenes.filter((x) => x.imageReady && x.clip?.status !== 'done' && x.clip?.status !== 'running' && !x.clipQueued);
+  const clipsToApprove = scenes.filter((x) => x.clip?.status === 'done' && !x.clipApproved);
+  const allClips = scenes.length > 0 && scenes.every((x) => x.clipApproved);
+  const charsOk = chars.length > 0 && chars.every((c) => c.approved && c.sheet?.files?.length);
+  const lib = e?.hfElements || [];
+  return [
+    h('div.panel-head', h('h2', `Shorts Studio — ${sh.name} (from .md)`), h('button', { onclick: openShortsSettings }, 'Shorts settings')),
+    h('p.muted', `Same engine as Script → Video, preset for 9:16: the script's Image Prompts make 1080×1920 images (Higgsfield), the Video Prompts make clips with ${st.scriptClipModel === 'seedance_2_5' ? 'Higgsfield Seedance 2.5' : st.scriptClipModel}, then the clips are joined into the Short.`),
+    // 1 script
+    h('h3', '1 · Script (.md)'),
+    h('div.box',
+      h('div.toolbar',
+        h('button.primary', { disabled: shBusy('characters:scan'), onclick: () => call('shorts:script:file') }, sh.source ? 'Load another .md' : 'Choose the .md file'),
+        h('button', { disabled: !e?.scenes?.length, onclick: () => call('shorts:script:song') }, e?.song?.url ? 'Replace song' : 'Add a song (optional)'),
+        h('span.small.muted', e?.song?.file ? `Song: ${e.song.file.split(/[\\/]/).pop()}` : 'No song: each clip keeps its own sound.')),
+      sh.source ? h('div.small', h('b', sh.source.title), ` · ${sh.source.file} · `, h('span.ok', `${scenes.length} scene(s), ${chars.length} character(s)`)) : h('div.small.muted', 'Use the same scene format as the episode scripts: “### Scene 1 — … — 0:00.0–0:06.0 (generate 6s)” with Image Prompt and Video Prompt blocks, and the cast / CHARACTER REFERENCE SHEET blocks.')),
+    // 2 characters
+    h('h3', '2 · Characters (Higgsfield Elements)'),
+    h('div.box', !scenes.length ? h('div.small.muted', 'Load the script first.') : [
+      h('div.toolbar', h('button', { disabled: shBusy('characters:scan'), onclick: () => ep('scanCharacters') }, shBusy('characters:scan') ? 'Scanning…' : 'Re-scan elements'),
+        h('span.small', charsOk ? h('span.ok', '✓ all characters approved') : h('span.warn', 'Approve every character (or “Use this element”) before images'))),
+      h('div.grid', chars.map((c) => {
+        const running = shBusy(`char:${c.id}`);
+        return h(`div.card${c.approved ? '.approved' : c.hfElement ? '.failed' : ''}`,
+          h('header', h('h3', c.name), h('span.right', c.hfElement ? h(`span.pill.${c.approved ? 'ok' : 'warn'}`, `${c.hfElement.name} · ${c.hfMatch}`) : h('span.pill.warn', 'no element'))),
+          h('select.wfull', { disabled: running, onchange: (ev) => ep('pickHiggsElement', c.id, ev.target.value || null) },
+            h('option', { value: '' }, '— no Higgsfield element —'),
+            lib.map((el) => h('option', { value: el.id, selected: c.hfElement?.id === el.id }, el.name))),
+          c.sheet?.status === 'running' ? h('div.media', generatingBox(c.sheet, 'character sheet'))
+            : c.sheet?.files?.length ? h('div.thumbs', c.sheet.files.map((f) => h('img', { src: `${fileUrl(f)}?v=${c.sheet.at || 0}`, onclick: () => lightbox(f) }))) : h('div.media', 'No element or sheet yet'),
+          h('div.row',
+            h(c.approved ? 'button.good' : 'button.primary', { disabled: !c.sheet?.files?.length, onclick: () => ep('approveCharacter', c.id, !c.approved) }, c.approved ? 'Approved ✓' : c.hfElement ? 'Use this element' : 'Approve'),
+            h('button', { disabled: running, onclick: () => (c.sheet?.files?.length && !confirm('Generate a new sheet on Higgsfield? Uses credits.')) || ep('createSheet', c.id) }, 'Generate sheet')));
+      }))]),
+    // 3 images
+    h('h3', '3 · Scene images (9:16)'),
+    h('div.box', !scenes.length ? h('div.small.muted', 'Load the script first.') : [
+      h('div.toolbar',
+        h('button.primary', { disabled: !charsOk || !imagesMissing.length, onclick: () => confirm(`Generate ${imagesMissing.length} image(s) on Higgsfield? Uses credits.`) && ep('generateImages', imagesMissing.map((x) => x.id)) }, `Generate all missing (${imagesMissing.length})`),
+        h('button', { disabled: !imagesToApprove.length, onclick: () => ep('approveImages', imagesToApprove.map((x) => x.id)) }, `Approve all (${imagesToApprove.length})`)),
+      h('div.grid.sh-vertical', scenes.map((x) => x.startImage ? reuseCard(x) : h(`div.card${x.imageApproved ? '.approved' : ''}`,
+        sceneTitle(x),
+        h('div.media', x.image?.status === 'done' ? img(x.image.file) : x.image?.status === 'running' ? generatingBox(x.image, 'image') : statusLine(x.image, 'image', x.imageQueued)),
+        h('details', h('summary', 'Image Prompt'), h('textarea', { value: x.imagePrompt, onchange: (ev) => ep('updateScene', x.id, { imagePrompt: ev.target.value }) })),
+        h('div.row', h('button', { disabled: shBusy(`image:${x.id}`) || !charsOk, onclick: () => (x.image?.status !== 'done' || confirm('Regenerate? Uses credits.')) && ep('generateImage', x.id) }, x.image?.status === 'done' ? 'Regenerate' : 'Generate'),
+          x.image?.status === 'done' ? h(x.imageApproved ? 'button.good' : 'button.primary', { onclick: () => ep('approveImage', x.id, !x.imageApproved) }, x.imageApproved ? 'Approved ✓' : 'Approve') : null,
+          statusLine(x.image, 'image', x.imageQueued)))))]),
+    // 4 clips
+    h('h3', `4 · Clips (${st.scriptClipModel === 'seedance_2_5' ? 'Higgsfield Seedance 2.5' : st.scriptClipModel}, 9:16 ${st.scriptClipResolution})`),
+    h('div.box', !scenes.length ? h('div.small.muted', 'Load the script first.') : [
+      h('div.toolbar',
+        h('button.primary', { disabled: !clipsReady.length, onclick: () => confirm(`Generate ${clipsReady.length} clip(s)? Uses ${/seedance/.test(st.scriptClipModel) ? 'Higgsfield' : 'Kling'} credits.`) && ep('generateClips', clipsReady.map((x) => x.id)) }, `Generate all approved (${clipsReady.length})`),
+        h('button', { disabled: !clipsToApprove.length, onclick: () => clipsToApprove.forEach((x) => ep('approveClip', x.id, true)) }, `Approve all (${clipsToApprove.length})`)),
+      h('div.grid.sh-vertical', scenes.map((x) => h(`div.card${x.clipApproved ? '.approved' : ''}`,
+        sceneTitle(x),
+        h('div.media', x.clip?.status === 'done' ? vid(x.clip.file) : x.clip?.status === 'running' ? generatingBox(x.clip, 'clip') : (x.image?.file || x.sourceImage) ? img(x.image?.file || x.sourceImage) : 'No image'),
+        h('details', h('summary', 'Video Prompt'), h('textarea', { value: x.videoPrompt, onchange: (ev) => ep('updateScene', x.id, { videoPrompt: ev.target.value }) })),
+        h('div.row', h('button', { disabled: !x.imageReady || shBusy(`clip:${x.id}`), onclick: () => (x.clip?.status !== 'done' || confirm('Regenerate? Uses credits.')) && ep('generateClip', x.id) }, x.clip?.status === 'done' ? 'Regenerate' : 'Generate clip'),
+          x.clip?.status === 'done' ? h(x.clipApproved ? 'button.good' : 'button.primary', { onclick: () => ep('approveClip', x.id, !x.clipApproved) }, x.clipApproved ? 'Approved ✓' : 'Approve') : null,
+          !x.imageReady ? h('span.small.warn', 'Image not approved') : statusLine(x.clip, 'clip', x.clipQueued)))))]),
+    // 5 assemble
+    h('h3', '5 · Assemble the Short'),
+    h('div.box', h('div.toolbar',
+      h('button.primary', { disabled: !scenes.length || shBusy('render') || shBusy('final'), onclick: () => (allClips || confirm('Not every clip is approved — scenes without a clip are skipped. Assemble anyway?')) && call('shorts:script:assemble', !allClips) }, r?.status === 'done' ? 'Re-assemble' : 'Assemble 1080×1920'),
+      shStatus(r, 'joining the clips in the Higgsfield sandbox'), e?.final?.step && shBusy('final') ? h('span.small.muted', e.final.step) : null)),
+    ...shortsTail(sh, s, r, m, 6),
+  ];
+}
+
+// Preview, details and publish — shared by both kinds of Short (from a long video, or from a .md script).
+function shortsTail(sh, s, r, m, n) {
+  const acc = s.accounts;
+  return [
     // 4. Preview
-    h('h3', '4 · Preview'),
+    h('h3', `${n} · Preview`),
     h('div.box', r?.status !== 'done' ? h('div.small.muted', 'Render the Short to preview it.') : h('div.sh-preview',
       h('div.sh-phone', vid(r.file)),
       h('div',
@@ -103,7 +190,7 @@ function shortsView() {
         r.strip ? h('div', { class: 'mt' }, img(r.strip)) : null,
         h('div.row', { class: 'mt' }, h('button', { onclick: () => call('open:show', r.file) }, 'Show in folder'), h('span.small.muted', `${r.duration}s · ${r.file}`))))),
     // 5. Details
-    h('h3', '5 · Title, description & hashtags'),
+    h('h3', `${n + 1} · Title, description & hashtags`),
     h('div.box', !m ? h('div.small.muted', 'Written automatically after rendering.') : [
       h('div.toolbar', h('button', { onclick: () => call('shorts:meta:write', true).then(shortsRefresh) }, 'Rewrite with AI (Claude)'), h('button', { onclick: () => call('shorts:meta:write', false).then(shortsRefresh) }, 'Use template'),
         h('span.small.muted', m.by === 'ai' ? 'Written by Claude — check before publishing.' : 'From the template — edit freely.')),
@@ -117,7 +204,7 @@ function shortsView() {
         h('label.check', h('input', { type: 'checkbox', checked: !!m.madeForKids, onchange: (e) => call('shorts:meta:set', { madeForKids: e.target.checked }) }), ' Made for kids (required for children’s content)')),
     ]),
     // 6. Publish
-    h('h3', '6 · Publish'),
+    h('h3', `${n + 2} · Publish`),
     h('div.box', h('div.sh-publish', [
       ['youtube', 'YouTube Shorts', acc.youtube.connected, acc.youtube.channel?.title],
       ['instagram', 'Instagram Reels', acc.meta.connected && !!acc.meta.instagram, acc.meta.instagram ? `@${acc.meta.instagram}` : null],
@@ -155,7 +242,7 @@ async function openShortsSettings() {
   const f = (n) => d.querySelector(`[name="${n}"]`);
   f('dir').value = st.dir || s.root || ''; f('hashtags').value = st.hashtags || ''; f('mode').value = st.mode; f('length').value = st.length;
   f('whisperModel').value = st.whisperModel; f('privacy').value = st.privacy; f('categoryId').value = st.categoryId; f('metaModel').value = st.metaModel;
-  f('captions').checked = !!st.captions; f('hook').checked = !!st.hook; f('madeForKids').checked = !!st.madeForKids; f('logoFile').value = st.logoFile || '';
+  f('captions').checked = !!st.captions; f('hook').checked = !!st.hook; f('scriptClipModel').value = st.scriptClipModel || 'seedance_2_5'; f('scriptClipResolution').value = st.scriptClipResolution || '1080p'; f('scriptClipAudio').checked = st.scriptClipAudio !== false; f('madeForKids').checked = !!st.madeForKids; f('logoFile').value = st.logoFile || '';
   d.querySelector('#sh-yt-status').textContent = acc.youtube.connected ? `Connected: ${acc.youtube.channel?.title || 'YouTube'}` : acc.youtube.hasClient ? 'Client saved — click Connect YouTube' : 'Not set up';
   d.querySelector('#sh-meta-status').textContent = acc.meta.connected ? `Connected: Page ${acc.meta.page}${acc.meta.instagram ? ` · Instagram @${acc.meta.instagram}` : ' · no Instagram business account linked'}` : 'Not connected';
   d.querySelector('#sh-vidiq-status').textContent = acc.vidiq ? 'Connected' : 'Not connected';
@@ -179,7 +266,7 @@ function wireShortsSettings() {
     await call('shorts:settings:save', {
       dir: f('dir').value.trim(), hashtags: f('hashtags').value.trim(), mode: f('mode').value, length: +f('length').value, whisperModel: f('whisperModel').value,
       privacy: f('privacy').value, categoryId: f('categoryId').value, metaModel: f('metaModel').value.trim(), captions: f('captions').checked, hook: f('hook').checked,
-      madeForKids: f('madeForKids').checked, logoFile: f('logoFile').value.trim(),
+      madeForKids: f('madeForKids').checked, logoFile: f('logoFile').value.trim(), scriptClipModel: f('scriptClipModel').value, scriptClipResolution: f('scriptClipResolution').value, scriptClipAudio: f('scriptClipAudio').checked,
     });
     shortsRefresh();
   });

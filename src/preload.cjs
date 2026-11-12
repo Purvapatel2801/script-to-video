@@ -13,7 +13,7 @@ const CHANNELS = [
   'image:attempt', 'clip:generate', 'clips:generate', 'clip:qc', 'clips:qc', 'clip:approve', 'clip:attempt', 'overlays:set', 'overlays:reload', 'final:metadata',
   'overlay:image', 'final:assemble', 'final:download', 'settings:save', 'apikey:save', 'servers:save', 'mcp:connect', 'mcp:signout',
   'mcp:credits', 'open:path', 'open:show', 'spell:ok',
-  'shorts:state', 'shorts:create', 'shorts:open', 'shorts:source:file', 'shorts:source:youtube', 'shorts:myvideos', 'shorts:analyze', 'shorts:pick',
+  'shorts:state', 'shorts:create', 'shorts:create:script', 'shorts:script:file', 'shorts:script:song', 'shorts:ep', 'shorts:script:assemble', 'shorts:open', 'shorts:source:file', 'shorts:source:youtube', 'shorts:myvideos', 'shorts:analyze', 'shorts:pick',
   'shorts:style', 'shorts:render', 'shorts:meta:write', 'shorts:meta:set', 'shorts:publish', 'shorts:settings:save', 'shorts:folder', 'shorts:logo',
   'shorts:youtube:client', 'shorts:youtube:connect', 'shorts:youtube:signout', 'shorts:meta:connect', 'shorts:meta:signout', 'shorts:vidiq:connect',
 ];

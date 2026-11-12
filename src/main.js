@@ -48,7 +48,7 @@ const pipeline = new Pipeline({
 const shortsSettings = () => ({ ...SHORTS_DEFAULTS, ...(config.shortsSettings || {}) });
 const shorts = new ShortsStudio({
   hub, sandbox: new Sandbox(hub, log), store, log, emit: send,
-  getSettings: shortsSettings,
+  getSettings: shortsSettings, getMainSettings: settings,
   getApiKey: () => config.anthropicApiKey || process.env.ANTHROPIC_API_KEY || '',
   getRoot: () => shortsSettings().dir || path.join(app.getPath('documents'), 'S2V Shorts'),
   openBrowser: (url) => shell.openExternal(url),
@@ -275,6 +275,17 @@ function registerIpc() {
     const f = await pick({ title: 'Choose the long video (16:9 MP4)', filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'm4v'] }], properties: ['openFile'] });
     return f && background(shorts.setSourceFile(f));
   });
+  handle('shorts:create:script', (name) => shorts.createFromScript(name));
+  handle('shorts:script:file', async () => {
+    const f = await pick({ title: 'Choose the Short’s script (.md)', filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }], properties: ['openFile'] });
+    return f && background(shorts.loadScriptFile(f));
+  });
+  handle('shorts:script:song', async () => {
+    const f = await pick({ title: 'Choose a song (optional)', filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'm4a'] }], properties: ['openFile'] });
+    return f && background(shorts.epCall('uploadSong', [f]));
+  });
+  handle('shorts:ep', (method, ...args) => (/^(generate|createSheet|scanCharacters|imageQc|clipQc|uploadSong)/.test(method) ? background(shorts.epCall(method, args)) : shorts.epCall(method, args)));
+  handle('shorts:script:assemble', (force) => background(shorts.assembleScript({ force: !!force })));
   handle('shorts:source:youtube', (url, info) => background(shorts.setSourceYouTube(url, info || {})));
   handle('shorts:myvideos', () => shorts.youtube.myVideos(30));
   handle('shorts:analyze', () => background(shorts.analyze()));

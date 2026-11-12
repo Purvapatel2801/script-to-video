@@ -106,6 +106,9 @@
         <label class="check"><input name="captions" type="checkbox" /> Big song captions</label>
         <label>Transcription model <select name="whisperModel"><option>base</option><option>small</option><option>medium</option></select></label>
         <label>Logo (PNG, top-right) <input name="logoFile" /> <button type="button" class="link" id="sh-logo">Choose…</button></label>
+        <label>From .md — clip model <select name="scriptClipModel"><option value="seedance_2_5">Higgsfield Seedance 2.5</option><option value="kling-video-v4_0">Kling 4.0</option><option value="kling-video-v3_0">Kling 3.0</option></select></label>
+        <label>From .md — clip resolution <select name="scriptClipResolution"><option>1080p</option><option>720p</option></select></label>
+        <label class="check"><input name="scriptClipAudio" type="checkbox" /> From .md — generate clip audio (no song: the clips’ own sound is the soundtrack)</label>
         <label>Channel hashtags <input name="hashtags" /></label>
         <label>Details writer (Claude model) <input name="metaModel" /></label>
         <label>YouTube visibility <select name="privacy"><option>public</option><option>unlisted</option><option>private</option></select></label>

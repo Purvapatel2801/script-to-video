@@ -1305,10 +1305,11 @@ export class Pipeline {
   }
 
   // ---------- 15. final assembly ----------
-  async assemble({ force = false } = {}) {
+  // allowNoSong: a Short made from a script may have no song — the clips' own audio is the soundtrack.
+  async assemble({ force = false, allowNoSong = false } = {}) {
     const p = this.p;
     const settings = this.getSettings();
-    this.need(p.song?.url, 'Upload the song first.');
+    this.need(p.song?.url || allowNoSong, 'Upload the song first.');
     const notApproved = p.scenes.filter((s) => !s.clipApproved);
     this.need(force || !notApproved.length, `Approve every clip first (missing: scenes ${notApproved.map((s) => s.number).join(', ')}).`);
     return this.task('final', 'Assembling final video', async () => {
@@ -1354,7 +1355,8 @@ export class Pipeline {
         p.final.step = 'rendering in Higgsfield sandbox';
         this.touch();
         const { result, sheets } = await this.sandbox.assemble({
-          song_url: p.song.url, clips, overlays,
+          song_url: p.song?.url || null, clips, overlays,
+          total_duration: p.song?.url ? null : Math.max(...p.scenes.map((x) => { const r = sceneRange(x); return r ? r.end : 0; }), clips.reduce((t, c) => Math.max(t, c.start), 0) + 5),
           width: settings.finalWidth, height: settings.finalHeight, fps: 30,
           lufs: settings.lufs, true_peak: settings.truePeak, upload, trim_lead: settings.trimClipLeadIn !== false,
         }, (step) => { p.final.step = step; this.touch(); });

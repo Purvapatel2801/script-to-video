@@ -150,3 +150,5 @@ textarea.tall { min-height: 160px; }
 .sh-pub { border: 1px solid var(--line, #333); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
 video.sh-src { width: 100%; max-width: 560px; margin-top: 8px; }
 .panel-head { display: flex; justify-content: space-between; align-items: center; }
+.sh-vertical .card .media { aspect-ratio: 9 / 16; max-height: 520px; }
+.sh-vertical .card .media img, .sh-vertical .card .media video { height: 100%; object-fit: contain; }

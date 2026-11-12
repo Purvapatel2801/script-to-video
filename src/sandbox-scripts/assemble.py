@@ -16,8 +16,13 @@ def step(msg):
     print("STEP", msg, flush=True)
 
 step("download")
-urllib.request.urlretrieve(M["song_url"], "song_in")
-song_dur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "song_in"]).stdout)
+# No song (a Short made from a script): the clips' own audio is the soundtrack and the length is the scene plan's.
+NO_SONG = not M.get("song_url")
+if NO_SONG:
+    song_dur = float(M["total_duration"])
+else:
+    urllib.request.urlretrieve(M["song_url"], "song_in")
+    song_dur = float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", "song_in"]).stdout)
 # Edit-only cuts reuse other scenes' clips: download each URL once.
 got = {}
 for i, c in enumerate(M["clips"]):
@@ -73,12 +78,21 @@ for i, c in enumerate(M["clips"]):
     run(["ffmpeg", "-y", "-loglevel", "error", *(["-ss", f"{offset:.3f}"] if offset > 0 else []), "-i", src, "-vf", vf,
          "-frames:v", str(nframes), "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-pix_fmt", "yuv420p",
          "-video_track_timescale", str(FPS * 1000), f"s{i:03d}.mp4"])
+    if NO_SONG:
+        has_a = run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0", src]).stdout.strip()
+        ain = ["-ss", f"{offset:.3f}", "-i", src] if has_a and offset > 0 else (["-i", src] if has_a else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+        run(["ffmpeg", "-y", "-loglevel", "error", *ain, "-vn", "-af", f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:{target:.3f}",
+             "-c:a", "pcm_s16le", f"a{i:03d}.wav"])
     segs.append(f"s{i:03d}.mp4")
     timeline.append({"scene": c.get("scene"), "start": round(f0 / FPS, 3), "end": round(f1 / FPS, 3), "trimmed_lead": round(lead, 2),
                      "held_end": 0 if kind == "still" else round(max(0.0, target - usable), 2), "kind": kind})
 with open("list.txt", "w") as f:
     f.writelines(f"file '{s}'\n" for s in segs)
 run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "list.txt", "-c", "copy", "video.mp4"])
+if NO_SONG:
+    with open("alist.txt", "w") as f:
+        f.writelines(f"file 'a{i:03d}.wav'\n" for i in range(len(segs)))
+    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", "alist.txt", "-c:a", "pcm_s16le", "-f", "wav", "song_in"])
 
 step("overlays")
 font = run(["fc-match", "-f", "%{file}", "Montserrat:bold"]).stdout or "DejaVuSans-Bold"

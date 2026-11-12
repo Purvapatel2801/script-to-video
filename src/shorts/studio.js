@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
 import { YouTube, Meta } from './publish.js';
+import { Pipeline } from '../pipeline.js';
+import { sceneRange } from '../parser.js';
 
 export const SHORTS_DEFAULTS = {
   length: 30, // seconds
@@ -24,14 +26,25 @@ export const SHORTS_DEFAULTS = {
   metaModel: 'claude-haiku-5-5',
   logoFile: '',
   lufs: -14,
+  // "From a .md script" Shorts: generated 9:16 from the script's prompts, like Script → Video.
+  scriptClipModel: 'seedance_2_5',
+  scriptClipResolution: '1080p',
+  scriptClipAudio: true, // no song → the clips' own audio is the soundtrack
 };
+
+// Methods of the nested Script → Video engine the Shorts screen may call for a script Short.
+const EP_METHODS = new Set(['loadScript', 'loadScenes', 'scanImagePrompts', 'scanCharacters', 'addCharacter', 'updateCharacter', 'createSheet',
+  'approveCharacter', 'pickHiggsElement', 'saveHiggsElement', 'updateScene', 'generateImage', 'approveImage', 'approveImages', 'useImageAttempt',
+  'imageQc', 'scanVideoPrompts', 'generateClip', 'approveClip', 'useClipAttempt', 'clipQc', 'setOverlays', 'reloadOverlays', 'uploadSong']);
+const EP_BATCH = { generateImages: 'generateImage', generateClips: 'generateClip' };
 
 const slug = (s) => String(s || 'short').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_').slice(0, 60) || 'short';
 const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 
 export class ShortsStudio {
-  constructor({ hub, sandbox, store, getSettings, getApiKey, getRoot, log = () => {}, emit = () => {}, openBrowser = () => {} }) {
-    Object.assign(this, { hub, sandbox, store, getSettings, getApiKey, getRoot, log, emit });
+  constructor({ hub, sandbox, store, getSettings, getMainSettings = () => ({}), getApiKey, getRoot, log = () => {}, emit = () => {}, openBrowser = () => {} }) {
+    Object.assign(this, { hub, sandbox, store, getSettings, getMainSettings, getApiKey, getRoot, log, emit });
+    this.ep = null; // nested Script → Video engine for a Short made from a .md script
     this.youtube = new YouTube({ store, openBrowser, log });
     this.meta = new Meta({ store, log });
     this.s = null; // the open Short
@@ -54,7 +67,8 @@ export class ShortsStudio {
 
   view() {
     return {
-      short: this.s, busy: Object.fromEntries(this.busy), root: this.getRoot(), settings: this.settings(),
+      short: this.s, episode: this.ep?.view() || null, busy: { ...Object.fromEntries(this.busy), ...(this.ep ? Object.fromEntries(this.ep.busy) : {}) },
+      root: this.getRoot(), settings: this.settings(),
       accounts: {
         youtube: { connected: this.youtube.connected(), hasClient: !!this.youtube.creds.clientId, channel: this.youtube.creds.channel || null },
         meta: { connected: this.meta.connected(), page: this.meta.creds.pageName || null, instagram: this.meta.creds.igUsername || null, pages: this.meta.creds.pages || [] },
@@ -66,7 +80,7 @@ export class ShortsStudio {
   list() {
     const root = this.root();
     return fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && fs.existsSync(path.join(root, d.name, 'short.json')))
-      .map((d) => { const j = JSON.parse(fs.readFileSync(path.join(root, d.name, 'short.json'), 'utf8')); return { dir: j.dir, name: j.name, at: j.createdAt, status: j.publish ? Object.keys(j.publish).filter((k) => j.publish[k]?.url).join(', ') : '' }; })
+      .map((d) => { const j = JSON.parse(fs.readFileSync(path.join(root, d.name, 'short.json'), 'utf8')); return { dir: j.dir, name: j.name, kind: j.kind || 'video', at: j.createdAt, status: j.publish ? Object.keys(j.publish).filter((k) => j.publish[k]?.url).join(', ') : '' }; })
       .sort((a, b) => b.at - a.at);
   }
 
@@ -74,8 +88,95 @@ export class ShortsStudio {
     this.s = JSON.parse(fs.readFileSync(path.join(dir, 'short.json'), 'utf8'));
     this.s.dir = dir;
     for (const k of ['analysis', 'render']) if (this.s[k]?.status === 'running') Object.assign(this.s[k], { status: 'error', error: 'App was closed while this was running.' });
+    this.ep = null;
+    if (this.s.kind === 'script') { this.ep = this.engine(); this.ep.openProject(path.join(dir, 'episode')); }
     this.save();
     return this.view();
+  }
+
+  // ---------- Shorts made from a .md script ----------
+  // A private Script → Video engine with 9:16 settings: same character scan (Higgsfield Elements), image and clip
+  // generation, approval and assembly as the main workflow, inside the Short's own folder.
+  engine() {
+    const studio = this;
+    return new Pipeline({
+      hub: this.hub, log: this.log,
+      getSettings: () => {
+        const st = studio.settings(); const main = studio.getMainSettings() || {};
+        return { ...main, imageAspect: '9:16', clipAspect: '9:16', clipModel: st.scriptClipModel, clipResolution: st.scriptClipResolution, clipAudio: !!st.scriptClipAudio,
+          multiShot: false, bindKlingElements: false, qcMode: main.qcMode || 'technical', autoQc: false, autoClipQc: false, autoRegenClips: false,
+          finalWidth: 1080, finalHeight: 1920, lufs: st.lufs, truePeak: -1, continuationStart: 'sourceImage', trimClipLeadIn: true };
+      },
+      getApiKey: this.getApiKey,
+      emit: () => studio.touch(),
+    });
+  }
+
+  createFromScript(name) {
+    const v = this.create(name);
+    this.s.kind = 'script';
+    this.ep = this.engine();
+    this.ep.createProject(this.s.dir, 'episode');
+    this.save();
+    return v;
+  }
+
+  // Load the .md Claude wrote for this Short: scenes, cast and prompts, then scan characters automatically.
+  async loadScriptFile(mdFile) {
+    this.need(this.s?.kind === 'script' && this.ep, 'Open or create a “from script” Short first.');
+    this.ep.loadScript(mdFile);
+    this.ep.loadScenes();
+    this.ep.scanImagePrompts();
+    this.ep.scanVideoPrompts();
+    this.s.source = { type: 'script', file: mdFile, title: this.ep.p.script?.title || path.basename(mdFile, '.md'), status: 'ready', at: Date.now() };
+    this.s.render = null; this.s.meta = null; this.s.publish = {};
+    this.save();
+    await this.ep.scanCharacters(); // Higgsfield Elements: script-named / exact matches are approved automatically
+    this.save();
+  }
+
+  // Calls one engine method (allow-listed) or a batch of generateImage/generateClip.
+  async epCall(method, args = []) {
+    this.need(this.ep, 'Open a “from script” Short first.');
+    if (EP_BATCH[method]) {
+      const ids = args[0] || [];
+      const kind = method === 'generateImages' ? 'image' : 'clip';
+      const queue = this.ep.enqueue(kind, ids);
+      const worker = async () => { while (queue.length) { const id = queue.shift(); if (!this.ep.dequeue(kind, id)) continue; await this.ep[EP_BATCH[method]](id).catch((e) => this.log(`Error: ${e.message}`)); } };
+      try { await Promise.all(Array.from({ length: Math.min(2, queue.length) }, worker)); } finally { this.ep.clearQueue(kind); }
+      return this.view();
+    }
+    this.need(EP_METHODS.has(method), `Not allowed: ${method}`);
+    const r = await this.ep[method](...args);
+    this.save();
+    return r;
+  }
+
+  // Assemble the approved 9:16 clips into the Short (song optional), then hand it to preview/details/publish.
+  async assembleScript({ force = false } = {}) {
+    this.need(this.s?.kind === 'script' && this.ep?.p, 'Open a “from script” Short first.');
+    return this.task('render', 'Assembling the Short', async () => {
+      this.s.render = { status: 'running', at: Date.now(), step: 'assembling in the Higgsfield sandbox' };
+      this.touch();
+      try {
+        await this.ep.assemble({ force, allowNoSong: true });
+        const f = this.ep.p.final;
+        this.need(f?.status === 'done' && f.file, 'Assembly did not finish.');
+        const out = this.sub(`${slug(this.s.name)}_short.mp4`);
+        fs.copyFileSync(f.file, out);
+        const scenes = this.ep.p.scenes;
+        this.s.pick = { start: 0, end: f.duration };
+        this.s.style = { ...(this.s.style || {}), hookText: this.s.style?.hookText || this.defaultHook(), captionLines: [] };
+        this.s.render = { status: 'done', at: Date.now(), took: Math.round((Date.now() - this.s.render.at) / 1000), file: out, url: f.url, duration: f.duration,
+          checks: [...f.checks, { name: 'Vertical 1080x1920', pass: true, detail: '1080x1920' }], cover: scenes.find((x) => x.image?.file)?.image?.file || null, strip: f.sheets?.[0] || null };
+        this.s.publish = {};
+        if (!this.s.meta) await this.writeMeta().catch((e) => this.log(`Shorts: details not written automatically — ${e.message}`));
+        this.log(`Shorts: ${f.duration}s 9:16 Short assembled from the script`);
+      } catch (err) {
+        this.s.render = { ...this.s.render, status: 'error', error: err.message };
+        throw err;
+      }
+    });
   }
 
   create(name) {
@@ -264,7 +365,7 @@ export class ShortsStudio {
     const st = this.settings();
     const tags = st.hashtags.split(/\s+/).filter((h) => h.startsWith('#'));
     const src = this.s.source || {};
-    const text = (this.s.style?.captionLines || []).map((c) => c.text).join(' ').slice(0, 600);
+    const text = (this.s.kind === 'script' && this.ep?.p ? this.ep.p.scenes.map((x) => x.lyrics).filter(Boolean).join(' ') : (this.s.style?.captionLines || []).map((c) => c.text).join(' ')).slice(0, 600);
     let m = null;
     let by = 'template';
     if (useClaude && this.getApiKey()) {

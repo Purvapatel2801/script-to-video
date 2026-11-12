@@ -89,3 +89,50 @@ test('Meta publishing calls Instagram and Facebook Reels endpoints', async () =>
     assert.ok(seen.some((u) => u.includes('rupload.facebook.com/video-upload/v21.0/V1')));
   } finally { globalThis.fetch = realFetch; }
 });
+
+test('shorts from a .md script: load → characters → 9:16 images → Seedance clips → assemble without a song', async () => {
+  const { st, root, calls } = setup({ scriptClipModel: 'seedance_2_5', scriptClipResolution: '1080p', scriptClipAudio: true });
+  let n = 0;
+  st.hub = { clients: {}, async call(server, tool, args) {
+    calls.push(['hub', server, tool, args]);
+    if (tool === 'manage_reference_elements') return { items: [{ id: 'hf-tara', name: 'Tara-Sheet', status: 'completed', created_at: 1, medias: [{ id: 'job-tara', url: 'https://cdn/hf_tara_min.webp', type: 'image_job' }] }], next_cursor: null };
+    if (tool === 'generate_image' || tool === 'generate_video') return { job_id: `00000000-0000-4000-9000-${String(++n).padStart(12, '0')}` };
+    throw new Error(`unexpected ${tool}`);
+  } };
+  st.getMainSettings = () => ({ imageModel: 'gpt_image_2_5', imageVariant: 'sunburst', imageResolution: '2k', imageQuality: 'high', qcMode: 'technical' });
+  st.createFromScript('Tara Short');
+  const md = path.join(root, 'tara.md');
+  fs.writeFileSync(md, '# Tara says hi\n\n| Character | New or reused? |\n|---|---|\n| Tara | Reused |\n\n### Scene 1 — Wave — 0:00.0–0:05.0 (generate 5s)\n\n**Image Prompt**\n\n```\nTara waves in the garden, vertical 9:16.\n```\n\n**Video Prompt**\n\n```\nSubject: Tara\nSHOT 1 (0–5 s): Tara waves.\nNo lip sync.\n```\n\n### Scene 2 — Jump — 0:05.0–0:10.0 (generate 5s)\n\n**Image Prompt**\n\n```\nTara jumps.\n```\n\n**Video Prompt**\n\n```\nSubject: Tara\nSHOT 1 (0–5 s): Tara jumps.\n```\n');
+  const e = st.ep;
+  e.download = async (url, file) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, url); return file; };
+  const gen = e.gen.bind(e);
+  e.gen = () => { const g = gen(); g.higgsWait = async (id, kind) => `https://hf/${id}.${kind === 'video' ? 'mp4' : 'png'}`; return g; };
+  e.sandbox = { ...st.sandbox, uploadLocal: st.sandbox.uploadLocal, createUploadSlot: st.sandbox.createUploadSlot, confirm: async () => {},
+    exec: async () => ({ stdout: 'ok' }), runJob: async (name, script, args) => { calls.push(['job', script]); return { dir: `/sb/${name}` }; },
+    assemble: async (manifest) => { calls.push(['job', 'assemble.py', manifest]); return { result: { duration: 10, checks: [{ name: 'Duration matches song', pass: true, detail: '10s' }], uploaded: true, sheets: [], timeline: [] }, sheets: [] }; },
+    readJson: async () => ({}), readImages: async () => [] };
+  await st.loadScriptFile(md);
+  assert.equal(st.s.kind, 'script');
+  assert.equal(e.p.scenes.length, 2);
+  const tara = e.p.characters.find((c) => c.name === 'Tara');
+  assert.deepEqual([tara.hfElement.name, tara.approved], ['Tara-Sheet', true], 'character picked from Higgsfield Elements automatically');
+  await st.epCall('generateImages', [e.p.scenes.map((x) => x.id)]);
+  const gi = calls.filter((c) => c[2] === 'generate_image');
+  assert.equal(gi.length, 2);
+  assert.equal(gi[0][3].params.aspect_ratio, '9:16', 'vertical images');
+  st.epCall('approveImages', [e.p.scenes.map((x) => x.id)]);
+  await st.epCall('generateClips', [e.p.scenes.map((x) => x.id)]);
+  const gv = calls.filter((c) => c[2] === 'generate_video');
+  assert.equal(gv.length, 2);
+  assert.deepEqual([gv[0][3].params.model, gv[0][3].params.aspect_ratio, gv[0][3].params.resolution, gv[0][3].params.generate_audio], ['seedance_2_5', '9:16', '1080p', true]);
+  for (const x of e.p.scenes) e.approveClip(x.id, true);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(4) });
+  try { await st.assembleScript(); } finally { globalThis.fetch = realFetch; }
+  assert.equal(st.s.render.status, 'done');
+  assert.ok(fs.existsSync(st.s.render.file));
+  const man = calls.find((c) => c[0] === 'job' && c[1] === 'assemble.py')[2];
+  assert.deepEqual([man.song_url, man.total_duration, man.width, man.height], [null, 10, 1080, 1920], 'no song, 10 s plan, vertical');
+  assert.match(st.s.meta.title, /#Shorts$/);
+  assert.equal(st.list()[0].kind, 'script');
+});
